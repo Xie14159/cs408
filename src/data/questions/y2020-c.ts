@@ -796,7 +796,7 @@ export const y2020c: Question[] = [
     "difficulty": 2,
     "source": "real",
     "score": 2,
-    "question": "假设下图所示网络中的本地域名服务器只提供递归查询服务，其他域名的服务器均只提供迭代查询服务；局域网内主机访问 Internet 上各服务器的往返时间（RTT）均为 10ms，忽略其他各种时延，若主机 H 通过超链接 http://www.abc.com/index.html，请求浏览纯文本 Web 页 index.html，则从点击超链接开始到浏览器接收到 index.html 页面为止，所需最短、最长时间分别是：\n\n本地域名服务器\n\n局域网\n\nH\n\nwww.abc.com\n\nInternet\n\ncom 顶级域名服务器\n\n根域名服务器\n\nabc.com域名服务器",
+    "question": "假设下图所示网络中的本地域名服务器只提供递归查询服务，其他域名的服务器均只提供迭代查询服务；局域网内主机访问 Internet 上各服务器的往返时间（RTT）均为 10ms，忽略其他各种时延，若主机 H 通过超链接 http://www.abc.com/index.html，请求浏览纯文本 Web 页 index.html，则从点击超链接开始到浏览器接收到 index.html 页面为止，所需最短、最长时间分别是：",
     "options": [
       "10ms，40ms；",
       "10ms，50ms；",
