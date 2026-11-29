@@ -605,6 +605,18 @@ export const y2016c: Question[] = [
     "source": "real",
     "score": 2,
     "question": "进程 P1 和 P2 均包含并发执行的线程，部分伪代码描述如下所示。\n\n下列选项中，需要互斥执行的操作是（）。",
+    "codeBlocks": [
+      {
+        "lang": "c",
+        "title": "进程 P1（独立地址空间）",
+        "text": "int x = 0;\nThread1()\n{\n    int a;\n    a = 1; x += 1;\n}\n\nThread2()\n{\n    int a;\n    a = 2; x += 2;\n}"
+      },
+      {
+        "lang": "c",
+        "title": "进程 P2（独立地址空间）",
+        "text": "int x = 0;\nThread3()\n{\n    int a;\n    a = x; x += 3;\n}\n\nThread4()\n{\n    int b;\n    b = x; x += 4;\n}"
+      }
+    ],
     "options": [
       "a=1 与 a=2",
       "a=x 与 b=x",
@@ -612,7 +624,7 @@ export const y2016c: Question[] = [
       "x+=1 与 x+=3"
     ],
     "answer": "C",
-    "explanation": "【原题含图/表，本库未收录图，条件请对照纸质卷】P1 中对 a 进行赋值，并不影响最终的结果，故 a = l 与 a = 2 不需要互斥执行；a = x 与 b = x 执行先后不影响 a 与 b 的结果，无须互斥执行；x+=1 与 x+=2 执行先后会影响 x 的结果，需要互斥执行；P1 中的 x 和 P2 中的 x 是不同范围中的 X，互不影响，不需要互斥执行。"
+    "explanation": "P1 中对 a 进行赋值，并不影响最终的结果，故 a = 1 与 a = 2 不需要互斥执行；a = x 与 b = x 执行先后不影响 a 与 b 的结果，无须互斥执行；x += 1 与 x += 2 执行先后会影响 x 的结果，需要互斥执行；P1 中的 x 和 P2 中的 x 是不同进程中的变量，互不影响，不需要互斥执行。"
   },
   {
     "id": "q-2016-31",

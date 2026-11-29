@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { QuestionBody } from '@/components/question-body'
 import { RichText } from '@/components/rich-text'
-import { CodeBlock } from '@/components/code-block'
+import { QuestionCode } from '@/components/question-code'
 import { SubjectBadge, YearBadge } from '@/components/badges'
 import { YEARS, filterQuestions, getQuestion, MOCK_PAPERS } from '@/data'
 import { SUBJECTS, SUBJECT_ORDER, TYPE_LABEL } from '@/data/types'
@@ -630,7 +630,7 @@ export function ExamView() {
             </button>
           </div>
           <RichText text={current.question} className="mb-4 text-[15px] font-medium" />
-          {current.code && <CodeBlock code={current.code.text} lang={current.code.lang} title={current.code.title} />}
+          <QuestionCode code={current.code} blocks={current.codeBlocks} />
 
           {/* 单选题选项 */}
           {current.type === 'single' && current.options && (

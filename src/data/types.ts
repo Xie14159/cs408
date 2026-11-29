@@ -134,6 +134,8 @@ export interface Question {
   /** 题干，支持 \n 换行、`行内代码`、**加粗** */
   question: string
   code?: CodeBlockData
+  /** 多段代码（如原题左右并排的多个线程/进程）；有值时优先于 code 渲染 */
+  codeBlocks?: CodeBlockData[]
   /** 单选题选项（不含 A. 前缀） */
   options?: string[]
   /** 单选题答案字母 */
