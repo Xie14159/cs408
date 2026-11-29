@@ -5,6 +5,8 @@ export type SourceKind = 'real' | 'adapted' | 'curated' | 'mock'
 
 export interface CodeBlockData {
   lang: string
+  /** 代码块标题；用于“程序 A / 程序 B”“伪汇编”等多段代码的可读标识 */
+  title?: string
   text: string
 }
 

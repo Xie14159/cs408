@@ -492,7 +492,7 @@ export const y2018c: Question[] = [
     "difficulty": 2,
     "source": "real",
     "score": 2,
-    "question": "属于同一进程的两个线程 thread1 和 thread2 并发执行，共享初值为 0 的全局变量 x。thread1 和 thread2 实现对全局变量 x 加 1 的机器级代码描述如下： \\r thread1\n\nthread2 \\r mov R2, x // (x) → R2\\r inc R2 // (R2) + 1 → R2\\r mov x, R2 // (R2) → x\\r\n\n\\r 在所有可能的指令执行序列中，使 x 的值为 2 的序列个数是（）。",
+    "question": "属于同一进程的两个线程 thread1 和 thread2 并发执行，共享初值为 0 的全局变量 x。thread1 和 thread2 实现对全局变量 x 加 1 的机器级代码描述如下：\n\n在所有可能的指令执行序列中，使 x 的值为 2 的序列个数是（）。",
     "options": [
       "1",
       "2",
@@ -502,8 +502,9 @@ export const y2018c: Question[] = [
     "answer": "B",
     "explanation": "仔细阅读两个线程代码可知，threadl 和 thread2 均是对 x 进行加 1 操作，x 初始值为 0，若要使得最终 x = 2，只有先执行 thread1 再执行 thread2，或先执行 thread2 再执行 threadl，故只有 2 种可能，选 B。",
     "code": {
-      "lang": "c",
-      "text": "mov R1, x // (x) → R1\r\ninc R1 // (R1) + 1 → R1\r\nmov x, R1 // (R1) → x"
+      "lang": "text",
+      "title": "伪汇编",
+      "text": "; thread1\nmov R1, x ; (x) → R1\ninc R1 ; (R1) + 1 → R1\nmov x, R1 ; (R1) → x\n\n; thread2\nmov R2, x ; (x) → R2\ninc R2 ; (R2) + 1 → R2\nmov x, R2 ; (R2) → x"
     }
   },
   {

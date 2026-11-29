@@ -15,8 +15,8 @@ export function RichText({
   className?: string
 }) {
   // PDF OCR出来的文本每行都有换行，单个\n是行内换行应合并为空格；
-  // 空行（\n\n）才是段落分隔。
-  const normalized = text.replace(/\r\n/g, '\n')
+  // 空行（\n\n）才是段落分隔。\r\n 与单独 \r 统一按换行处理，避免把 \r 原样显示出来。
+  const normalized = text.replace(/\r\n?/g, '\n')
   const paragraphs = normalized.split(/\n{2,}/)
   return (
     <div className={cn('leading-relaxed whitespace-pre-wrap break-words space-y-2', className)}>

@@ -256,7 +256,7 @@ export const y2019c: Question[] = [
     "difficulty": 2,
     "source": "real",
     "score": 2,
-    "question": "考虑以下 C 语言代码： \\r \\r 执行上述程序段后，si 的值是（）。",
+    "question": "考虑以下 C 语言代码：执行上述程序段后，si 的值是（）。",
     "options": [
       "-1",
       "-32767",
@@ -267,7 +267,7 @@ export const y2019c: Question[] = [
     "explanation": "unsigned short 类型为无符号短整型，长度为 2 字节，因此 unsigned short usi 转换为二进制代码即 1111 1111 1111 1111。short 类型为短整型，长度为 2 字节，在采用补码的机器上 short si 的二进制代码为 1111 1111 1111 1111，因此 si 的值为 -1，所以选 A。",
     "code": {
       "lang": "c",
-      "text": "unsigned short usi = 65535;\r\nshort si = usi;"
+      "text": "unsigned short usi = 65535;\nshort si = usi;"
     }
   },
   {

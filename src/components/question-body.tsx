@@ -100,7 +100,7 @@ export function QuestionBody({
       )}
       {/* 题干 */}
       <RichText text={q.question} className="text-[15px] font-medium" />
-      {q.code && <CodeBlock code={q.code.text} lang={q.code.lang} />}
+      {q.code && <CodeBlock code={q.code.text} lang={q.code.lang} title={q.code.title} />}
 
       {/* 原卷配图：题库文字里只有"如图"，图从原卷裁下来放在 public/figures/ */}
       {figureFor(q.id) ? (

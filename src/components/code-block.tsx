@@ -20,13 +20,15 @@ export function CodeBlock({
   const [copied, setCopied] = React.useState(false)
   const [flash, setFlash] = React.useState(false)
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 统一换行，避免旧题库里的 \r\n / 单独 \r 在 pre 里出现多余空行
+  const normalized = code.replace(/\r\n?/g, '\n')
 
   const onCopy = async () => {
     try {
-      await navigator.clipboard.writeText(code)
+      await navigator.clipboard.writeText(normalized)
     } catch {
       const ta = document.createElement('textarea')
-      ta.value = code
+      ta.value = normalized
       ta.style.position = 'fixed'
       ta.style.opacity = '0'
       document.body.appendChild(ta)
@@ -74,7 +76,7 @@ export function CodeBlock({
         </button>
       </div>
       <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed text-zinc-100">
-        <code>{highlightCode(code)}</code>
+        <code>{highlightCode(normalized)}</code>
       </pre>
     </div>
   )

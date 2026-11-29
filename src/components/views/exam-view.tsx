@@ -630,7 +630,7 @@ export function ExamView() {
             </button>
           </div>
           <RichText text={current.question} className="mb-4 text-[15px] font-medium" />
-          {current.code && <CodeBlock code={current.code.text} lang={current.code.lang} />}
+          {current.code && <CodeBlock code={current.code.text} lang={current.code.lang} title={current.code.title} />}
 
           {/* 单选题选项 */}
           {current.type === 'single' && current.options && (
