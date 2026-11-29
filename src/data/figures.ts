@@ -26,6 +26,7 @@ export const FIGURES: Record<string, string> = {
   'q-2016-39': '/figures/q-2016-33.png',
   'q-2016-40': '/figures/q-2016-33.png',
   'q-2016-41': '/figures/q-2016-33.png',
+  'q-2016-44': '/figures/q-2016-44.png',
   'q-2016-45': '/figures/q-2016-45.png',
   'q-2016-47': '/figures/q-2016-47.png',
   // 2023 卷本地只有解析版（无原图），此图由用户提供截图后裁切
