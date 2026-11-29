@@ -63,6 +63,16 @@ import { cn } from '@/lib/utils'
 /** 每日一批 15 道：实测稳态约 12 道/天到期，10 道会每天欠 2 道；15 道约 10 分钟 */
 const DAILY_TARGET = 15
 
+/**
+ * 每日推送的永久年份上限：2022 及以后是还没做的整卷，不能提前塞进每日错题里泄题。
+ * 2020、2021 只在 2026-11-29 当天临时排除（刚看过这两年的解析），之后可恢复推送。
+ * 等整卷做完再把这个上限往上调。
+ */
+const DAILY_MAX_YEAR = 2021
+const DAILY_TODAY_BLOCKED: Record<string, number[]> = {
+  '2026-11-29': [2020, 2021],
+}
+
 export function DailyView() {
   const sched = useProgress((s) => s.sched)
   const assignedMap = useProgress((s) => s.assignedDaily)
@@ -76,15 +86,24 @@ export function DailyView() {
   const startPractice = useUI((s) => s.startPractice)
   const { toast } = useToast()
 
+  const today = dateKey()
+  /** 当天临时排除的年份（2020/2021 刚看过解析，今天不推） */
+  const todayBlockedYears = React.useMemo(
+    () => new Set(DAILY_TODAY_BLOCKED[today] ?? []),
+    [today],
+  )
+
   // 错题本里已有、但还没进调度池的题（历史纸面错题靠它一次性补登）
   const importable = React.useMemo(() => {
     let n = 0
     for (const [qid, rec] of Object.entries(records)) {
       if (sched[qid]) continue
+      const year = getQuestion(qid)?.year
+      if (year && (year > DAILY_MAX_YEAR || todayBlockedYears.has(year))) continue
       if (rec && rec.wrong > 0) n++
     }
     return n
-  }, [records, sched])
+  }, [records, sched, todayBlockedYears])
 
   const [importMsg, setImportMsg] = React.useState('')
   /** 临时退出今日题包：本次会话内看常规错题，刷新后仍会回到题包（当天有效） */
@@ -94,7 +113,6 @@ export function DailyView() {
     setImportMsg(n > 0 ? `已导入 ${n} 道历史错题，按 14 天摊平排进曲线` : '没有可导入的错题')
   }
 
-  const today = dateKey()
   /** 当天有题包就整页替换：不写 assignedDaily、不预写 sched，明天自然失效 */
   const pack = React.useMemo(() => (packOff ? null : getPackFor(today)), [packOff, today])
   const assigned = assignedMap[today]
@@ -105,14 +123,30 @@ export function DailyView() {
 
   const topicOf = React.useCallback((qid: string) => getQuestion(qid)?.topic ?? '', [])
 
+  /** 2022 及以后永久不进每日推送；当天再额外排除 2020/2021。错题本、手动练习不受影响。 */
+  const dailyYearBlocked = React.useMemo(() => {
+    const blocked = new Set<string>()
+    for (const qid of Object.keys(sched)) {
+      const year = getQuestion(qid)?.year
+      if (year && (year > DAILY_MAX_YEAR || todayBlockedYears.has(year))) blocked.add(qid)
+    }
+    return blocked
+  }, [sched, todayBlockedYears])
+
   // 当天第一次进入：按「到期优先」选一批并持久化。
   // assigned === undefined 才自动选；空数组表示今天已安排过、被用户清空了，不再自动补。
   React.useEffect(() => {
     if (pack) return
     if (assigned !== undefined) return
-    const picked = selectDailyWrong({ sched, today, target: DAILY_TARGET, topicOf })
+    const picked = selectDailyWrong({
+      sched,
+      today,
+      target: DAILY_TARGET,
+      topicOf,
+      exclude: dailyYearBlocked,
+    })
     if (picked.length > 0) assignDaily(picked)
-  }, [pack, assigned, sched, today, topicOf, assignDaily])
+  }, [pack, assigned, sched, today, topicOf, dailyYearBlocked, assignDaily])
 
   // 已归档/已掌握但还留在今日 assigned 里的题不再展示：否则点「标记已掌握」后刷新，
   // 这张卡会因为 processedDaily 没记而重新出现，还被算进未完成。
@@ -120,9 +154,12 @@ export function DailyView() {
   const list = React.useMemo(
     () =>
       (assigned ?? []).filter(
-        (qid) => sched[qid] && (sched[qid].active !== false || processed.has(qid)),
+        (qid) =>
+          sched[qid] &&
+          !dailyYearBlocked.has(qid) &&
+          (sched[qid].active !== false || processed.has(qid)),
       ),
-    [assigned, sched, processed],
+    [assigned, sched, processed, dailyYearBlocked],
   )
   const pending = list.filter((qid) => !processed.has(qid))
 
@@ -139,13 +176,14 @@ export function DailyView() {
     for (const [qid, rec] of Object.entries(sched)) {
       if (!rec.active || rec.wrongCount <= 0) continue
       if (inBatch.has(qid)) continue
+      if (dailyYearBlocked.has(qid)) continue
       // 折叠区只放到期/逾期题；还在间隔期内的题不提前拉出（DS D2）
       if (dueDay(rec, t) > t) continue
       if (!getQuestion(qid)) continue
       others.push(qid)
     }
     return priorityOrder(sched, others, t)
-  }, [sched, list, today])
+  }, [sched, list, today, dailyYearBlocked])
   const otherVisible = showOther ? otherPool.slice(0, otherLimit) : []
 
   /** 今天已处理（含「看答案」）；进度条把看答案单独标出来，避免显得全做完了 */
@@ -211,11 +249,12 @@ export function DailyView() {
     let dueTomorrow = 0
     let archived = 0
     let stubborn = 0
-    for (const rec of Object.values(sched)) {
+    for (const [qid, rec] of Object.entries(sched)) {
       if (!rec.active || rec.wrongCount <= 0) {
         if (!rec.active && rec.stage >= ARCHIVE_STAGE) archived += 1
         continue
       }
+      if (dailyYearBlocked.has(qid)) continue
       pool += 1
       if (rec.wrongCount >= STUBBORN_THRESHOLD) stubborn += 1
       const d = dueDateOf(rec, today)
@@ -227,14 +266,14 @@ export function DailyView() {
       } else if (dn <= tn) dueTomorrow += 1
     }
     return { pool, dueToday, overdue, dueTomorrow, archived, stubborn }
-  }, [sched, today])
+  }, [sched, today, dailyYearBlocked])
 
   const startMore = () => {
     const picked = selectDailyWrong({
       sched,
       today,
       target: DAILY_TARGET,
-      exclude: new Set(list),
+      exclude: new Set([...list, ...dailyYearBlocked]),
       topicOf,
     })
     if (picked.length === 0) {
