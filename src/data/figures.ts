@@ -112,6 +112,11 @@ export const FIGURES: Record<string, string> = {
   'q-2024-07': '/figures/q-2024-07.png',
   'q-2024-33': '/figures/q-2024-33.png',
   'q-2024-37': '/figures/q-2024-37.png',
+  // 2024/2025 本地源卷缺图或题号错位，以下 4 张由用户提供截图后裁切
+  'q-2024-35': '/figures/q-2024-35.png',
+  'q-2025-33': '/figures/q-2025-33.png',
+  'q-2025-36': '/figures/q-2025-36.png',
+  'q-2025-38': '/figures/q-2025-38.png',
 }
 
 export function figureFor(qid: string): string | null {
