@@ -79,6 +79,7 @@ export function DailyView() {
   const processedMap = useProgress((s) => s.processedDaily)
   const dailyDone = useProgress((s) => s.dailyDone)
   const assignDaily = useProgress((s) => s.assignDaily)
+  const replaceDaily = useProgress((s) => s.replaceDaily)
   const clearToday = useProgress((s) => s.clearToday)
   const records = useProgress((s) => s.records)
   const importExistingWrong = useProgress((s) => s.importExistingWrong)
@@ -93,28 +94,60 @@ export function DailyView() {
     [today],
   )
 
-  // 错题本里已有、但还没进调度池的题（历史纸面错题靠它一次性补登）
-  const importable = React.useMemo(() => {
-    let n = 0
+  /** 每日错题的唯一题型口径：题库明确标记为 single；综合题、缺题及受限年份一律排除。 */
+  const isDailyEligible = React.useCallback(
+    (qid: string) => {
+      const q = getQuestion(qid)
+      if (!q || q.type !== 'single') return false
+      if (q.year && (q.year > DAILY_MAX_YEAR || todayBlockedYears.has(q.year))) return false
+      return true
+    },
+    [todayBlockedYears],
+  )
+
+  // 历史错题补登也只登记符合本页规则的单选；计数与点击时的白名单使用同一 predicate。
+  const importableQids = React.useMemo(() => {
+    const qids: string[] = []
     for (const [qid, rec] of Object.entries(records)) {
-      if (sched[qid]) continue
-      const year = getQuestion(qid)?.year
-      if (year && (year > DAILY_MAX_YEAR || todayBlockedYears.has(year))) continue
-      if (rec && rec.wrong > 0) n++
+      if (sched[qid] || !rec || rec.wrong <= 0 || !isDailyEligible(qid)) continue
+      qids.push(qid)
     }
-    return n
-  }, [records, sched, todayBlockedYears])
+    return qids
+  }, [records, sched, isDailyEligible])
+  const importable = importableQids.length
 
   const [importMsg, setImportMsg] = React.useState('')
   /** 临时退出今日题包：本次会话内看常规错题，刷新后仍会回到题包（当天有效） */
   const [packOff, setPackOff] = React.useState(false)
   const doImport = () => {
-    const n = importExistingWrong()
-    setImportMsg(n > 0 ? `已导入 ${n} 道历史错题，按 14 天摊平排进曲线` : '没有可导入的错题')
+    // 点击时重读最新状态，避免沿用渲染期间已经过期的 records/sched 快照。
+    const state = useProgress.getState()
+    const allowed = new Set<string>()
+    for (const [qid, rec] of Object.entries(state.records)) {
+      if (state.sched[qid] || !rec || rec.wrong <= 0 || !isDailyEligible(qid)) continue
+      allowed.add(qid)
+    }
+    const n = importExistingWrong(allowed)
+    setImportMsg(n > 0 ? `已导入 ${n} 道单选错题，按 14 天摊平排进曲线` : '没有可导入的单选错题')
   }
 
-  /** 当天有题包就整页替换：不写 assignedDaily、不预写 sched，明天自然失效 */
-  const pack = React.useMemo(() => (packOff ? null : getPackFor(today)), [packOff, today])
+  /** 当天题包同样只显示合格单选；过滤后为空则回退常规每日错题（assigned 持久化，不会反复抽题）。 */
+  const pack = React.useMemo(() => {
+    const raw = packOff ? null : getPackFor(today)
+    if (!raw) return null
+    const blocks = raw.blocks
+      .map((block) => ({ ...block, qids: block.qids.filter(isDailyEligible) }))
+      .filter((block) => block.qids.length > 0)
+    const before = raw.blocks.reduce((sum, block) => sum + block.qids.length, 0)
+    const after = blocks.reduce((sum, block) => sum + block.qids.length, 0)
+    if (before === after) return raw
+    if (blocks.length === 0) return null
+    return {
+      ...raw,
+      note: '已按每日错题规则排除综合应用题及受限题目。' + raw.note,
+      blocks,
+    }
+  }, [packOff, today, isDailyEligible])
   const assigned = assignedMap[today]
   const processed = React.useMemo(
     () => new Set(processedMap[today] ?? []),
@@ -123,30 +156,54 @@ export function DailyView() {
 
   const topicOf = React.useCallback((qid: string) => getQuestion(qid)?.topic ?? '', [])
 
-  /** 2022 及以后永久不进每日推送；当天再额外排除 2020/2021。错题本、手动练习不受影响。 */
-  const dailyYearBlocked = React.useMemo(() => {
+  /** 本页所有抽题、展示与统计共用的排除集：非单选、缺题及受限年份都在此拦截。 */
+  const dailyExcluded = React.useMemo(() => {
     const blocked = new Set<string>()
     for (const qid of Object.keys(sched)) {
-      const year = getQuestion(qid)?.year
-      if (year && (year > DAILY_MAX_YEAR || todayBlockedYears.has(year))) blocked.add(qid)
+      if (!isDailyEligible(qid)) blocked.add(qid)
     }
     return blocked
-  }, [sched, todayBlockedYears])
+  }, [sched, isDailyEligible])
 
-  // 当天第一次进入：按「到期优先」选一批并持久化。
-  // assigned === undefined 才自动选；空数组表示今天已安排过、被用户清空了，不再自动补。
+  // 首次进入正常抽题；若旧题单里已有大题/受限题，立即按移除数量 1:1 换成合格单选。
+  // 只改 assignedDaily，不删除或顺延任何 records/sched，也不清 processedDaily/dailyDone。
   React.useEffect(() => {
     if (pack) return
-    if (assigned !== undefined) return
-    const picked = selectDailyWrong({
-      sched,
+    if (assigned === undefined) {
+      const picked = selectDailyWrong({
+        sched,
+        today,
+        target: DAILY_TARGET,
+        topicOf,
+        exclude: dailyExcluded,
+      })
+      if (picked.length > 0) assignDaily(picked)
+      return
+    }
+    // 空数组是用户点过「清空今日」的明确标记，不能重新补题。
+    if (assigned.length === 0) return
+
+    // 读取最新快照，排除刚刚已作答/看答案的题；CAS 失败则不写，等新状态自然触发重估。
+    const state = useProgress.getState()
+    const current = state.assignedDaily[today]
+    if (!current?.length) return
+    const removed = current.filter((qid) => !isDailyEligible(qid))
+    if (removed.length === 0) return
+    const kept = current.filter((qid) => isDailyEligible(qid))
+    const latestProcessed = new Set([
+      ...(state.processedDaily[today] ?? []),
+      ...Object.keys(state.dailyDone[today] ?? {}),
+    ])
+    // target 是补题上限而非强行凑数：合格单选不足时允许缩短，但绝不为凑数保留大题。
+    const replacements = selectDailyWrong({
+      sched: state.sched,
       today,
-      target: DAILY_TARGET,
+      target: removed.length,
+      exclude: new Set([...current, ...dailyExcluded, ...latestProcessed]),
       topicOf,
-      exclude: dailyYearBlocked,
     })
-    if (picked.length > 0) assignDaily(picked)
-  }, [pack, assigned, sched, today, topicOf, dailyYearBlocked, assignDaily])
+    replaceDaily(current, [...kept, ...replacements])
+  }, [pack, assigned, sched, today, topicOf, dailyExcluded, isDailyEligible, assignDaily, replaceDaily])
 
   // 已归档/已掌握但还留在今日 assigned 里的题不再展示：否则点「标记已掌握」后刷新，
   // 这张卡会因为 processedDaily 没记而重新出现，还被算进未完成。
@@ -156,10 +213,10 @@ export function DailyView() {
       (assigned ?? []).filter(
         (qid) =>
           sched[qid] &&
-          !dailyYearBlocked.has(qid) &&
+          !dailyExcluded.has(qid) &&
           (sched[qid].active !== false || processed.has(qid)),
       ),
-    [assigned, sched, processed, dailyYearBlocked],
+    [assigned, sched, processed, dailyExcluded],
   )
   const pending = list.filter((qid) => !processed.has(qid))
 
@@ -176,14 +233,14 @@ export function DailyView() {
     for (const [qid, rec] of Object.entries(sched)) {
       if (!rec.active || rec.wrongCount <= 0) continue
       if (inBatch.has(qid)) continue
-      if (dailyYearBlocked.has(qid)) continue
+      if (dailyExcluded.has(qid)) continue
       // 折叠区只放到期/逾期题；还在间隔期内的题不提前拉出（DS D2）
       if (dueDay(rec, t) > t) continue
       if (!getQuestion(qid)) continue
       others.push(qid)
     }
     return priorityOrder(sched, others, t)
-  }, [sched, list, today, dailyYearBlocked])
+  }, [sched, list, today, dailyExcluded])
   const otherVisible = showOther ? otherPool.slice(0, otherLimit) : []
 
   /** 今天已处理（含「看答案」）；进度条把看答案单独标出来，避免显得全做完了 */
@@ -250,11 +307,11 @@ export function DailyView() {
     let archived = 0
     let stubborn = 0
     for (const [qid, rec] of Object.entries(sched)) {
+      if (dailyExcluded.has(qid)) continue
       if (!rec.active || rec.wrongCount <= 0) {
         if (!rec.active && rec.stage >= ARCHIVE_STAGE) archived += 1
         continue
       }
-      if (dailyYearBlocked.has(qid)) continue
       pool += 1
       if (rec.wrongCount >= STUBBORN_THRESHOLD) stubborn += 1
       const d = dueDateOf(rec, today)
@@ -266,14 +323,14 @@ export function DailyView() {
       } else if (dn <= tn) dueTomorrow += 1
     }
     return { pool, dueToday, overdue, dueTomorrow, archived, stubborn }
-  }, [sched, today, dailyYearBlocked])
+  }, [sched, today, dailyExcluded])
 
   const startMore = () => {
     const picked = selectDailyWrong({
       sched,
       today,
       target: DAILY_TARGET,
-      exclude: new Set([...list, ...dailyYearBlocked]),
+      exclude: new Set([...list, ...dailyExcluded]),
       topicOf,
     })
     if (picked.length === 0) {
@@ -304,12 +361,12 @@ export function DailyView() {
           <Moon className="h-8 w-8" />
         </div>
         <div>
-          <h1 className="text-2xl font-bold">错题池是空的</h1>
+          <h1 className="text-2xl font-bold">单选错题池是空的</h1>
           <p className="mt-2 font-mono text-xs text-muted-foreground">
             $ python review.py --today → (empty pool)
           </p>
           <p className="mt-1 text-sm text-muted-foreground">
-            答错的题会自动进池，第二天开始按记忆曲线回来找你。先去刷一组？
+            答错的单选题会自动进池，第二天开始按记忆曲线回来找你；大题请到错题本复盘。先去刷一组？
           </p>
         </div>
         <Button className="gap-2" onClick={() => setView('practice')}>
@@ -322,7 +379,7 @@ export function DailyView() {
             onClick={doImport}
           >
             <Download className="h-4 w-4" />
-            导入已有错题（{importable} 道）
+            导入已有单选错题（{importable} 道）
           </Button>
         )}
       </div>
@@ -338,7 +395,8 @@ export function DailyView() {
             <p className="font-mono text-xs text-primary">$ python review.py --today</p>
             <h1 className="text-2xl font-bold">每日错题</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              到期优先、逾期越久越靠前。<b className="text-foreground">点选项立即判分</b>，答对推进一级、答错隔天回炉。
+              <b className="text-foreground">只推单选题，综合应用题不进入本页。</b>
+              到期优先、逾期越久越靠前；历史大题可去错题本查看。
             </p>
             {importMsg && <p className="mt-2 font-mono text-xs text-primary">{importMsg}</p>}
           </div>
@@ -351,7 +409,7 @@ export function DailyView() {
                 title="把错题本里已有的错题按 14 天摊平登记进记忆曲线"
               >
                 <Download className="h-4 w-4" />
-                导入已有错题（{importable} 道）
+                导入已有单选错题（{importable} 道）
               </Button>
             )}
             <Button variant="outline" className="gap-2 font-mono text-xs" onClick={startMore}>
@@ -422,7 +480,7 @@ export function DailyView() {
         {/* 概览：压成一行，把版面让给题目 */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
           <span>
-            待练 <b className="tabular-nums text-foreground">{stats.pool}</b>
+            待练单选 <b className="tabular-nums text-foreground">{stats.pool}</b>
           </span>
           <span>
             今日到期 <b className="tabular-nums text-rose-600 dark:text-rose-400">{stats.dueToday}</b>
@@ -538,7 +596,7 @@ export function DailyView() {
             ) : (
               <ChevronDown className="h-4 w-4 text-muted-foreground" />
             )}
-            <span className="text-sm font-medium">其他待练（逾期优先）</span>
+            <span className="text-sm font-medium">其他待练单选（逾期优先）</span>
             <span className="font-mono text-xs text-muted-foreground">{otherPool.length} 道</span>
             <span className="ml-auto font-mono text-[11px] text-muted-foreground/70">
               本批之外 · 不占今日安排

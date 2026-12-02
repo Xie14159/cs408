@@ -164,12 +164,14 @@ interface ProgressState {
   skipReview: (qid: string) => void
   /** 把选题结果记入「今日已安排」（再开 10 道=并集追加） */
   assignDaily: (qids: string[]) => void
+  /** 精确替换今日安排；仅当当前非空题单仍与 expected 相同才写入，避免覆盖并发作答/清空 */
+  replaceDaily: (expected: string[], qids: string[]) => boolean
   /** 顺延指定错题的到期日（默认 +1 天） */
   postponeDaily: (qids: string[], days?: number) => void
   /** 清空今日：剩余题顺延到明天，今日安排与已处理都归零 */
   clearToday: () => void
-  /** 把错题本里已有、但还没进调度池的错题一次性批量登记，返回登记条数 */
-  importExistingWrong: () => number
+  /** 批量登记历史单选错题；传入白名单时只导入其中的题（空集合表示不导入） */
+  importExistingWrong: (onlyQids?: ReadonlySet<string>) => number
   /** 并入外部错题本（不会 38 + 不熟 13），只在首次进入时跑一次，返回并入条数 */
   importExternalWrong: () => number
   resetAll: () => void
@@ -574,9 +576,36 @@ export const useProgress = create<ProgressState>()(
       assignDaily: (qids) =>
         set((s) => {
           const today = todayKey()
-          const merged = new Set([...(s.assignedDaily[today] ?? []), ...qids])
+          // 写入端再设一道硬边界：即使调用方漏过滤，每日安排也绝不接收大题或缺题。
+          const merged = new Set([
+            ...(s.assignedDaily[today] ?? []),
+            ...qids.filter((qid) => ALL_MAP.get(qid)?.type === 'single'),
+          ])
           return { assignedDaily: { ...s.assignedDaily, [today]: Array.from(merged) } }
         }),
+      replaceDaily: (expected, qids) => {
+        let replaced = false
+        set((s) => {
+          const today = todayKey()
+          const current = s.assignedDaily[today]
+          // 空数组代表用户主动清空；快照不一致代表已有新写入。两种情况都绝不覆盖。
+          if (
+            !current?.length ||
+            current.length !== expected.length ||
+            current.some((qid, index) => qid !== expected[index])
+          ) {
+            return {}
+          }
+          replaced = true
+          return {
+            assignedDaily: {
+              ...s.assignedDaily,
+              [today]: Array.from(new Set(qids.filter((qid) => ALL_MAP.get(qid)?.type === 'single'))),
+            },
+          }
+        })
+        return replaced
+      },
       postponeDaily: (qids, days = 1) =>
         set((s) => {
           const today = todayKey()
@@ -612,12 +641,15 @@ export const useProgress = create<ProgressState>()(
           }
         }),
 
-      importExistingWrong: () => {
+      importExistingWrong: (onlyQids) => {
         const today = todayKey()
         let added = 0
         set((s) => {
           const next = { ...s.sched }
           for (const [qid, rec] of Object.entries(s.records)) {
+            if (onlyQids && !onlyQids.has(qid)) continue
+            // 此动作只服务每日错题；即使无参调用也不能把大题重新导入调度池。
+            if (ALL_MAP.get(qid)?.type !== 'single') continue
             if (next[qid]) continue
             if (!rec || rec.wrong <= 0) continue
             next[qid] = importSched(qid, today, rec.wrong)

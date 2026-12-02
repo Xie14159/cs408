@@ -17,9 +17,13 @@ for (const file of files) {
   const js = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
   }).outputText
-  const module = { exports: {} }
-  vm.runInNewContext(js, { module, exports: module.exports, require: () => ({}) })
-  for (const value of Object.values(module.exports)) {
+  const sandboxModule = { exports: {} }
+  vm.runInNewContext(js, {
+    module: sandboxModule,
+    exports: sandboxModule.exports,
+    require: () => ({}),
+  })
+  for (const value of Object.values(sandboxModule.exports)) {
     if (Array.isArray(value)) questions.push(...value)
   }
 }
