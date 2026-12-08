@@ -2,6 +2,10 @@
 /**
  * 题库文本体检：拦截 PDF 抽取残留的 \r / \n 字面量、裸 CR，以及代码块里的换行异常。
  * 只读，不改数据。npm run check:questions
+ *
+ * 说明：题库文件之间有本地 import（如 y2026-c.ts 汇总 y2026-c1/c2），
+ * 所以这里带一个最小的 TS 模块加载器，按相对路径递归转译，避免聚合文件
+ * 因 require 返回空对象而报 “not iterable”。同一对象只检查一次。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,21 +14,50 @@ import ts from 'typescript'
 
 const dir = path.resolve('src/data/questions')
 const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts'))
-const questions = []
 
-for (const file of files) {
-  const source = fs.readFileSync(path.join(dir, file), 'utf8')
+const moduleCache = new Map()
+
+function loadModule(filePath) {
+  const abs = path.resolve(filePath)
+  const cached = moduleCache.get(abs)
+  if (cached) return cached.exports
+
+  const source = fs.readFileSync(abs, 'utf8')
   const js = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
   }).outputText
+
   const sandboxModule = { exports: {} }
+  moduleCache.set(abs, sandboxModule)
+
+  const localRequire = (specifier) => {
+    if (!specifier.startsWith('.')) return {}
+    let target = path.resolve(path.dirname(abs), specifier)
+    if (!target.endsWith('.ts')) target += '.ts'
+    if (!fs.existsSync(target)) return {}
+    return loadModule(target)
+  }
+
   vm.runInNewContext(js, {
     module: sandboxModule,
     exports: sandboxModule.exports,
-    require: () => ({}),
+    require: localRequire,
   })
-  for (const value of Object.values(sandboxModule.exports)) {
-    if (Array.isArray(value)) questions.push(...value)
+  return sandboxModule.exports
+}
+
+const questions = []
+const seen = new Set()
+for (const file of files) {
+  const exportsObj = loadModule(path.join(dir, file))
+  for (const value of Object.values(exportsObj)) {
+    if (!Array.isArray(value)) continue
+    for (const q of value) {
+      // 聚合文件会展开子文件的同一批对象，按引用去重即可
+      if (seen.has(q)) continue
+      seen.add(q)
+      questions.push(q)
+    }
   }
 }
 
