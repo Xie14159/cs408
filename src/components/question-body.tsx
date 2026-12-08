@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { RichText } from '@/components/rich-text'
 import { QuestionCode } from '@/components/question-code'
 import { letterOf, TYPE_LABEL } from '@/data/types'
-import { figureFor } from '@/data/figures'
+import { explanationFigureFor, figureFor } from '@/data/figures'
 import type { Question } from '@/data/types'
 import { VisualPlayer } from '@/components/visuals/visual-player'
 import { SolutionTemplate } from '@/components/solution-template'
@@ -58,10 +58,14 @@ export function QuestionBody({
 
   const practiceLike = mode === 'practice' || mode === 'quiz'
   const [zoomed, setZoomed] = React.useState(false)
+  const [zoomSrc, setZoomSrc] = React.useState<string | null>(null)
   React.useEffect(() => {
     if (!zoomed) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setZoomed(false)
+      if (e.key === 'Escape') {
+        setZoomed(false)
+        setZoomSrc(null)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => {
@@ -89,6 +93,13 @@ export function QuestionBody({
   const isCorrect = mode === 'review' ? reviewSelected === correctLetter : selected === correctLetter
   /** 题干引用原卷图形、但题库只保留了文字条件时的显式提示，避免学生对着“如图”找不到图 */
   const missingFigure = q.type === 'application' && /原题带图|缺少图形/.test(q.explanation ?? '')
+  const questionFigure = figureFor(q.id)
+  const explanationFigure = explanationFigureFor(q.id)
+
+  const openZoom = (src: string) => {
+    setZoomSrc(src)
+    setZoomed(true)
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -103,16 +114,16 @@ export function QuestionBody({
       <QuestionCode code={q.code} blocks={q.codeBlocks} />
 
       {/* 原卷配图：题库文字里只有"如图"，图从原卷裁下来放在 public/figures/ */}
-      {figureFor(q.id) ? (
+      {questionFigure ? (
         <figure className="overflow-hidden rounded-lg border bg-white p-2">
           <button
             type="button"
-            onClick={() => setZoomed(true)}
+            onClick={() => openZoom(questionFigure)}
             className="block w-full cursor-zoom-in"
             aria-label="放大查看原题配图"
           >
             <img
-              src={figureFor(q.id) as string}
+              src={questionFigure}
               alt="原题配图"
               loading="lazy"
               className="mx-auto block max-h-[70vh] w-auto max-w-full"
@@ -346,6 +357,26 @@ export function QuestionBody({
             )}
           </p>
           <RichText text={q.explanation} className="text-sm text-foreground/85" />
+          {explanationFigure && (
+            <figure className="mt-3 overflow-hidden rounded-lg border bg-white p-2">
+              <button
+                type="button"
+                onClick={() => openZoom(explanationFigure)}
+                className="block w-full cursor-zoom-in"
+                aria-label="放大查看解析配图"
+              >
+                <img
+                  src={explanationFigure}
+                  alt="解析配图"
+                  loading="lazy"
+                  className="mx-auto block max-h-[70vh] w-auto max-w-full"
+                />
+              </button>
+              <figcaption className="mt-1 text-center text-[11px] text-muted-foreground">
+                解析配图（点击放大，Esc 或点右上角关闭）
+              </figcaption>
+            </figure>
+          )}
         </div>
       )}
 
@@ -372,19 +403,19 @@ export function QuestionBody({
 
       {/* 原题配图灯箱：portal 到 body，避免被卡片的 transform/contain 约束成小框 */}
       {zoomed &&
-        figureFor(q.id) &&
+        zoomSrc &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="原题配图"
+            aria-label="配图放大查看"
             className="fixed inset-0 z-[100] flex flex-col bg-black/85"
-            onClick={() => setZoomed(false)}
+            onClick={() => { setZoomed(false); setZoomSrc(null) }}
           >
             {/* 顶部工具条：关闭按钮不压图片，也不随图片滚动 */}
             <div className="flex h-14 shrink-0 items-center justify-between px-4">
-              <span className="font-mono text-xs text-white/70">{q.id} · 原题配图</span>
+              <span className="font-mono text-xs text-white/70">{q.id} · 配图</span>
               <div className="flex items-center gap-3">
                 <span className="hidden text-xs text-white/50 sm:inline">Esc 或点背景关闭</span>
                 <button
@@ -393,6 +424,7 @@ export function QuestionBody({
                   onClick={(e) => {
                     e.stopPropagation()
                     setZoomed(false)
+                    setZoomSrc(null)
                   }}
                   className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black shadow-lg transition hover:bg-white/90"
                 >
@@ -404,8 +436,8 @@ export function QuestionBody({
             <div className="min-h-0 flex-1 overflow-auto p-4 pt-0">
               <div className="grid min-h-full place-items-center">
                 <img
-                  src={figureFor(q.id) as string}
-                  alt="原题配图"
+                  src={zoomSrc}
+                  alt="配图"
                   onClick={(e) => e.stopPropagation()}
                   className="max-w-full rounded bg-white object-contain shadow-2xl"
                   style={{ maxHeight: 'calc(100vh - 7rem)' }}

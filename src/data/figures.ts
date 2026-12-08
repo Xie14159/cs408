@@ -125,8 +125,60 @@ export const FIGURES: Record<string, string> = {
   'q-2026-44': '/figures/q-2026-44.png',
   'q-2026-46': '/figures/q-2026-46.png',
   'q-2026-47': '/figures/q-2026-47.png',
+  // ===== 2026-10 选择题原图、指令序列与文字表格截图补裁 =====
+  'q-2009-04': '/figures/q-2009-04.png',
+  'q-2010-03': '/figures/q-2010-03.png',
+  'q-2010-29': '/figures/q-2010-29.png',
+  'q-2012-07': '/figures/q-2012-07.png',
+  'q-2013-07': '/figures/q-2013-07.png',
+  'q-2013-08': '/figures/q-2013-08.png',
+  'q-2013-09': '/figures/q-2013-09.png',
+  'q-2013-12': '/figures/q-2013-12.png',
+  'q-2013-16': '/figures/q-2013-16.png',
+  'q-2013-31': '/figures/q-2013-31.png',
+  'q-2014-04': '/figures/q-2014-04.png',
+  'q-2014-07': '/figures/q-2014-07.png',
+  'q-2015-06': '/figures/q-2015-06.png',
+  'q-2015-38': '/figures/q-2015-38.png',
+  'q-2016-17': '/figures/q-2016-17.png',
+  'q-2016-19': '/figures/q-2016-19.png',
+  'q-2016-29': '/figures/q-2016-29.png',
+  'q-2017-08': '/figures/q-2017-08.png',
+  'q-2017-23': '/figures/q-2017-23.png',
+  'q-2017-25': '/figures/q-2017-25.png',
+  'q-2018-07': '/figures/q-2018-07.png',
+  'q-2018-24': '/figures/q-2018-24.png',
+  'q-2019-18': '/figures/q-2019-18.png',
+  'q-2019-31': '/figures/q-2019-31.png',
+  'q-2020-05': '/figures/q-2020-05.png',
+  'q-2020-07': '/figures/q-2020-07.png',
+  'q-2020-27': '/figures/q-2020-27.png',
+  'q-2022-25': '/figures/q-2022-25.png',
+  'q-2023-19': '/figures/q-2023-19.png',
+  'q-2023-29': '/figures/q-2023-29.png',
+  'q-2024-04': '/figures/q-2024-04.png',
+  'q-2026-28': '/figures/q-2026-28.png',
 }
 
 export function figureFor(qid: string): string | null {
   return FIGURES[qid] ?? null
+}
+
+/**
+ * 解析配图登记表：qid → public/ 下的解析配图路径。
+ * 仅用于解析文字中明确写了“如下图所示”、且本地解析 PDF 能裁出原图的题。
+ */
+export const EXPLANATION_FIGURES: Record<string, string> = {
+  'q-2009-09': '/figures/q-2009-09-explanation.png',
+  'q-2012-04': '/figures/q-2012-04-explanation.png',
+  'q-2013-03': '/figures/q-2013-03-explanation.png',
+  'q-2018-05': '/figures/q-2018-05-explanation.png',
+  'q-2018-11': '/figures/q-2018-11-explanation.png',
+  'q-2019-29': '/figures/q-2019-29-explanation.png',
+  'q-2022-11': '/figures/q-2022-11-explanation.png',
+  'q-2024-09': '/figures/q-2024-09-explanation.png',
+}
+
+export function explanationFigureFor(qid: string): string | null {
+  return EXPLANATION_FIGURES[qid] ?? null
 }

@@ -140,7 +140,7 @@ export const y2020c: Question[] = [
       "(a,e)(c,e)(b,e)(b,f)(b,d)"
     ],
     "answer": "A",
-    "explanation": "【原题含图/表，本库未收录图，条件请对照纸质卷】kruskal 算法依次将当前不会导致环路的最短边加入最小生成树中："
+    "explanation": "kruskal 算法依次将当前不会导致环路的最短边加入最小生成树中："
   },
   {
     "id": "q-2020-08",
@@ -536,7 +536,7 @@ export const y2020c: Question[] = [
     "difficulty": 2,
     "source": "real",
     "score": 2,
-    "question": "某系统中有 A、B 两类资源各 6 个，t 时刻资源分配及需求情况如下表所示。\n\n进程 | A 已分配数量 | B 已分配数量 | A 需求总量 | B 需求总量\nP1 | 2 | 3 | 4 | 4\nP2 | 2 | 1 | 3 | 1\nP3 | 1 | 2 | 3 | 4\n\nt 时刻安全性检测结果是（）。",
+    "question": "某系统中有 A、B 两类资源各 6 个，t 时刻资源分配及需求情况如下表所示。\n\nt 时刻安全性检测结果是（）。",
     "options": [
       "存在安全序列 P1、P2、P3",
       "存在安全序列 P2、P1、P3",
