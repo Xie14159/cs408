@@ -119,6 +119,8 @@ export const FIGURES: Record<string, string> = {
   'q-2025-33': '/figures/q-2025-33.png',
   'q-2025-36': '/figures/q-2025-36.png',
   'q-2025-38': '/figures/q-2025-38.png',
+  // 2025 第 11 题排序变化表：本地源卷与解析 PDF 均无此表，用用户提供的网页截图
+  'q-2025-11': '/figures/q-2025-11.png',
   // 2026 卷由用户提供原卷截图（第 153–161 页）后裁切
   'q-2026-36': '/figures/q-2026-36.png',
   'q-2026-37': '/figures/q-2026-37.png',
@@ -232,6 +234,8 @@ export const EXPLANATION_FIGURES: Record<string, string> = {
   'q-2020-07': '/figures/q-2020-07-explanation.png',
   'q-2024-06': '/figures/q-2024-06-explanation.png',
   'q-2012-27': '/figures/q-2012-27-explanation.png',
+  // 2026-12 用户补图：2024 第 10 题二路归并两轮比较过程表
+  'q-2024-10': '/figures/q-2024-10-explanation.png',
 }
 
 export function explanationFigureFor(qid: string): string | null {
