@@ -40,7 +40,7 @@ export const y2020c: Question[] = [
       "b,c,e"
     ],
     "answer": "D",
-    "explanation": "按题意，出入栈操作的过程如下：\n\n操作 | 栈内元素 | 出栈元素\nPush | a |\nPush | a b |\nPop | a | b\nPush | a c |\nPop | a | c\nPush | a d |\nPush | a d e |\nPop | a d | e\n故出栈序列为 c,e。"
+    "explanation": "按题意，出入栈操作的过程如下：\n故出栈序列为 c,e。"
   },
   {
     "id": "q-2020-03",
