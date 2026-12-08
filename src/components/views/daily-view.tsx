@@ -654,24 +654,27 @@ function OtherRow({
   const od = overdueDaysOf(rec, t)
   const due = dueDateOf(rec, today)
   return (
-    <Card className="flex flex-wrap items-center gap-2 bg-card/90 px-4 py-2.5">
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card/90 px-4 py-2.5">
       <span className="font-mono text-xs text-muted-foreground/70">{q.id}</span>
       <SubjectBadge subject={q.subject} />
       <TopicBadge topic={q.topic} />
+      <span className="min-w-0 flex-1 truncate text-xs text-foreground/70">
+        {q.question.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').slice(0, 48)}
+      </span>
       <span
         className={cn(
-          'ml-auto font-mono text-[11px]',
+          'shrink-0 font-mono text-[11px]',
           od > 0 ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-muted-foreground',
         )}
       >
         {od > 0 ? `逾期 ${od} 天` : `到期 ${due.slice(5)}`}
       </span>
-      <span className="font-mono text-[11px] text-muted-foreground">错 {rec.wrongCount} 次</span>
-      <Button size="sm" variant="outline" className="h-7 gap-1 font-mono text-xs" onClick={onPractice}>
+      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">错 {rec.wrongCount} 次</span>
+      <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 font-mono text-xs" onClick={onPractice}>
         <RefreshCw className="h-3 w-3" />
         练这道
       </Button>
-    </Card>
+    </div>
   )
 }
 

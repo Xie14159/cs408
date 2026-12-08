@@ -34,6 +34,8 @@ import { y2024c } from './questions/y2024-c'
 import { y2024a } from './questions/y2024-a'
 import { y2025c } from './questions/y2025-c'
 import { y2025a } from './questions/y2025-a'
+import { y2026c } from './questions/y2026-c'
+import { y2026a } from './questions/y2026-a'
 
 import { curatedDs } from './curated/curated-ds'
 import { curatedCo } from './curated/curated-co'
@@ -62,7 +64,7 @@ import { mock10c } from './mocks/mock10-c'
 import { mock10a } from './mocks/mock10-a'
 
 /**
- * 全部真题整卷（2009–2025 届共 17 套，每套 47 题 = 40 单选 + 7 综合，150 分）。
+ * 全部真题整卷（2009–2026 届共 18 套，每套 47 题 = 40 单选 + 7 综合，150 分）。
  * 按「年份 → 卷面题号」排序，保持真实试卷顺序；选项顺序与答案均为原卷保真，不做再平衡。
  */
 export const QUESTIONS: Question[] = [
@@ -83,6 +85,7 @@ export const QUESTIONS: Question[] = [
   ...y2023c, ...y2023a,
   ...y2024c, ...y2024a,
   ...y2025c, ...y2025a,
+  ...y2026c, ...y2026a,
 ].sort((a, b) => (a.year !== b.year ? a.year - b.year : a.number - b.number))
 
 export const QUESTION_MAP: Map<string, Question> = new Map(
@@ -139,7 +142,7 @@ export const MOCK_PAPERS: PaperInfo[] = [
   { key: 'mock10', title: '模拟卷（十）· 终极押题卷', mock: true, questions: [...mock10c, ...mock10a].sort(byNumber) },
 ]
 
-/** 全站题库 = 真题 846 + 精选 320 + 模拟 470 */
+/** 全站题库 = 真题 893 + 精选 320 + 模拟 470 */
 export const ALL_QUESTIONS: Question[] = [...QUESTIONS, ...CURATED, ...MOCKS]
 
 /** 全库索引（含精选与模拟题：错题本 / 模考复盘 / 焦点跳转均按全库解析） */

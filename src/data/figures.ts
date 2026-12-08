@@ -73,6 +73,7 @@ export const FIGURES: Record<string, string> = {
   'q-2010-08': '/figures/q-2010-08.png',
   'q-2010-34': '/figures/q-2010-34.png',
   'q-2011-27': '/figures/q-2011-27.png',
+  'q-2011-32': '/figures/q-2011-32.png',
   'q-2011-37': '/figures/q-2011-37.png',
   'q-2012-09': '/figures/q-2012-09.png',
   'q-2012-27': '/figures/q-2012-27.png',
@@ -118,6 +119,12 @@ export const FIGURES: Record<string, string> = {
   'q-2025-33': '/figures/q-2025-33.png',
   'q-2025-36': '/figures/q-2025-36.png',
   'q-2025-38': '/figures/q-2025-38.png',
+  // 2026 卷由用户提供原卷截图（第 153–161 页）后裁切
+  'q-2026-36': '/figures/q-2026-36.png',
+  'q-2026-37': '/figures/q-2026-37.png',
+  'q-2026-44': '/figures/q-2026-44.png',
+  'q-2026-46': '/figures/q-2026-46.png',
+  'q-2026-47': '/figures/q-2026-47.png',
 }
 
 export function figureFor(qid: string): string | null {
