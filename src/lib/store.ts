@@ -170,7 +170,7 @@ interface ProgressState {
   postponeDaily: (qids: string[], days?: number) => void
   /** 清空今日：剩余题顺延到明天，今日安排与已处理都归零 */
   clearToday: () => void
-  /** 批量登记历史单选错题；传入白名单时只导入其中的题（空集合表示不导入） */
+  /** 批量登记历史错题（单选 + 综合）；传入白名单时只导入其中的题（空集合表示不导入） */
   importExistingWrong: (onlyQids?: ReadonlySet<string>) => number
   /** 并入外部错题本（不会 38 + 不熟 13），只在首次进入时跑一次，返回并入条数 */
   importExternalWrong: () => number
@@ -530,8 +530,13 @@ export const useProgress = create<ProgressState>()(
           const rec = s.sched[qid]
           if (!rec) return s
           const today = todayKey()
-          // 双保险：processedDaily 已记，或今日已推进过曲线（拼卷先做的场景），都不再二次推 stage
-          if ((s.processedDaily[today] ?? []).includes(qid) || reviewedToday(rec, today)) return s
+          // 双保险：processedDaily / dailyDone 已记，或今日已推进过曲线（拼卷先做的场景），都不再二次推 stage
+          if (
+            (s.processedDaily[today] ?? []).includes(qid) ||
+            s.dailyDone[today]?.[qid] !== undefined ||
+            reviewedToday(rec, today)
+          )
+            return s
           const g: ReviewGrade = grade ?? (correct ? 'got' : 'wrong')
           const dailyDone = {
             ...s.dailyDone,
@@ -576,10 +581,13 @@ export const useProgress = create<ProgressState>()(
       assignDaily: (qids) =>
         set((s) => {
           const today = todayKey()
-          // 写入端再设一道硬边界：即使调用方漏过滤，每日安排也绝不接收大题或缺题。
+          // 写入端只拦题库缺失和非法题型；单选/综合都允许进入每日安排。
           const merged = new Set([
             ...(s.assignedDaily[today] ?? []),
-            ...qids.filter((qid) => ALL_MAP.get(qid)?.type === 'single'),
+            ...qids.filter((qid) => {
+              const type = ALL_MAP.get(qid)?.type
+              return type === 'single' || type === 'application'
+            }),
           ])
           return { assignedDaily: { ...s.assignedDaily, [today]: Array.from(merged) } }
         }),
@@ -600,7 +608,14 @@ export const useProgress = create<ProgressState>()(
           return {
             assignedDaily: {
               ...s.assignedDaily,
-              [today]: Array.from(new Set(qids.filter((qid) => ALL_MAP.get(qid)?.type === 'single'))),
+              [today]: Array.from(
+                new Set(
+                  qids.filter((qid) => {
+                    const type = ALL_MAP.get(qid)?.type
+                    return type === 'single' || type === 'application'
+                  }),
+                ),
+              ),
             },
           }
         })
@@ -648,8 +663,9 @@ export const useProgress = create<ProgressState>()(
           const next = { ...s.sched }
           for (const [qid, rec] of Object.entries(s.records)) {
             if (onlyQids && !onlyQids.has(qid)) continue
-            // 此动作只服务每日错题；即使无参调用也不能把大题重新导入调度池。
-            if (ALL_MAP.get(qid)?.type !== 'single') continue
+            // 每日错题同时服务单选和综合应用题；只拦题库缺失/非法题型。
+            const type = ALL_MAP.get(qid)?.type
+            if (type !== 'single' && type !== 'application') continue
             if (next[qid]) continue
             if (!rec || rec.wrong <= 0) continue
             next[qid] = importSched(qid, today, rec.wrong)

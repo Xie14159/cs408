@@ -29,6 +29,10 @@ interface QuestionBodyProps {
   onSubmit?: (qid: string, correct: boolean, letter?: string) => void
   /** 自定义「已掌握」处理器：传入后替代默认 masterQuestion（错题本需要同时把卡片移出当前列表） */
   onMastered?: (qid: string) => void
+  /** 综合题首次点「查看参考答案」时回调；每日错题用它记 peek，避免绕过「看答案不推进」 */
+  onReveal?: () => void
+  /** 锁定综合题自评：已按 peek 处理时不再让用户补一个「做对」把本次洗成 got */
+  selfEvalLocked?: boolean
 }
 
 const LETTER_CLASS = 'flex h-7 w-7 shrink-0 items-center justify-center rounded-md border font-mono text-sm font-semibold'
@@ -41,6 +45,8 @@ export function QuestionBody({
   externalSelected,
   onSubmit,
   onMastered,
+  onReveal,
+  selfEvalLocked = false,
 }: QuestionBodyProps) {
   const submitAnswer = useProgress((s) => s.submitAnswer)
   const masterQuestion = useProgress((s) => s.masterQuestion)
@@ -200,7 +206,10 @@ export function QuestionBody({
         <Button
           type="button"
           variant="outline"
-          onClick={() => setRevealed(true)}
+          onClick={() => {
+            setRevealed(true)
+            onReveal?.()
+          }}
           className="gap-2 self-start"
         >
           <Eye className="h-4 w-4" />
@@ -209,7 +218,7 @@ export function QuestionBody({
       )}
 
       {/* practice/review模式下：自评按钮常驻，不依赖revealed；做对/做错记这一次，已掌握直接归档 */}
-      {q.type === 'application' && (mode === 'practice' || mode === 'review') && !selfMarked && (
+      {q.type === 'application' && (mode === 'practice' || mode === 'review') && !selfMarked && !selfEvalLocked && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm text-muted-foreground">自评：</span>
           <Button
@@ -254,6 +263,11 @@ export function QuestionBody({
             已掌握
           </Button>
         </div>
+      )}
+      {q.type === 'application' && (mode === 'practice' || mode === 'review') && selfEvalLocked && !selfMarked && (
+        <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 font-mono text-xs text-amber-700 dark:text-amber-300">
+          已看参考答案，本题按「看了解析」处理：不推进阶段，明天原样再来。本次不再自评。
+        </p>
       )}
       {q.type === 'application' && (mode === 'practice' || mode === 'review') && selfMarked && (
         <p className="font-mono text-xs text-muted-foreground">
