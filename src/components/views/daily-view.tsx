@@ -452,11 +452,18 @@ export function DailyView() {
     }
   }, [sched, today, dailyExcluded, isApplication])
 
-  const modeEmpty = assigned !== undefined && (assignedMode.length === 0 || list.length === 0)
+  // “开始”只表示当前模式在今日安排里一道都没有；如果安排里还有已掌握/失效题、
+  // 只是当前没有可展示卡片，按钮应走“再开一组”，不能把两种空态混为一谈。
+  const modeEmpty = assigned !== undefined && assignedMode.length === 0
   const [startingMore, setStartingMore] = React.useState(false)
   const startingMoreRef = React.useRef(false)
+  /** 防双击：开始/追加成功后 600ms 内忽略第二次点击，避免一次双击多开一组。 */
+  const lastStartAtRef = React.useRef(0)
   const startMore = () => {
     if (!modeReady || startingMoreRef.current) return
+    const now = Date.now()
+    if (now - lastStartAtRef.current < 600) return
+    lastStartAtRef.current = now
     startingMoreRef.current = true
     setStartingMore(true)
     try {
@@ -758,7 +765,9 @@ export function DailyView() {
       {list.length === 0 ? (
         <Card className="flex flex-col items-center gap-3 py-12 text-center">
           <Check className="h-8 w-8 text-emerald-500" />
-          <p className="text-lg font-semibold">当前模式今天还没有安排</p>
+          <p className="text-lg font-semibold">
+            {modeEmpty ? '当前模式今天还没有安排' : '当前模式这批没有可展示的题'}
+          </p>
           <p className="max-w-md text-sm text-muted-foreground">
             {mode === 'single'
               ? stats.dueSingle > 0
