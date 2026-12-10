@@ -238,6 +238,20 @@ export interface SelectDailyArgs {
   topicOf?: (qid: string) => string
   /** 顽固题最多补几道 */
   maxStubborn?: number
+  /**
+   * 题目优先级乘子（默认 1）。只在同逾期桶 / 同排序键内生效，
+   * 不改变「逾期越久越优先」的桶间顺序，避免把紧急题压掉。
+   */
+  weightOf?: (qid: string) => number
+  /**
+   * 可选题型的每日上限（如代码题）。limit 是当天总上限，used 是之前批次已用配额；
+   * 调用方在“再开一组”和 1:1 补位时必须重新统计 used，不能沿用首次进入的 0。
+   */
+  weightedCap?: {
+    isCapped: (qid: string) => boolean
+    limit: number
+    used: number
+  }
 }
 
 /**
@@ -257,6 +271,14 @@ export function selectDailyWrong(args: SelectDailyArgs): string[] {
   // 顽固题（错≥2）每天最多 3 道：它们要的是「诊断 + 重学」，不是每天重看一遍。
   // 给多了会把到期的新题挤出去，池子就变成了「每天复习同一批不会的题」。
   const maxStubborn = args.maxStubborn ?? STUBBORN_DAILY_LIMIT
+  const hasWeight = args.weightOf !== undefined
+  const weightOf = (qid: string): number => {
+    const w = args.weightOf?.(qid) ?? 1
+    return Number.isFinite(w) && w >= 0 ? w : 1
+  }
+  const cap = args.weightedCap
+  const capLimit = cap ? (Number.isFinite(cap.limit) ? Math.max(0, cap.limit) : 0) : 0
+  let cappedUsed = cap && Number.isFinite(cap.used) ? Math.max(0, cap.used) : 0
   const t = toDay(today)
   if (t === null || target <= 0) return []
 
@@ -288,15 +310,23 @@ export function selectDailyWrong(args: SelectDailyArgs): string[] {
   for (const od of [...dueBuckets.keys()].sort((a, b) => b - a)) {
     const bucket = dueBuckets.get(od) ?? []
     bucket.sort((a, b) => {
-      const pa = wrongPriority(sched[a], t)
-      const pb = wrongPriority(sched[b], t)
+      const pa = wrongPriority(sched[a], t) * weightOf(a)
+      const pb = wrongPriority(sched[b], t) * weightOf(b)
       if (pb !== pa) return pb - pa
       return (toDay(sched[a].addedAt) ?? t) - (toDay(sched[b].addedAt) ?? t)
     })
     dueOrdered.push(...rotateByTopic(bucket, Number.POSITIVE_INFINITY, topicOf, exclude))
   }
-  stubborn.sort((a, b) => sched[b].wrongCount - sched[a].wrongCount)
-  newbie.sort((a, b) => (toDay(sched[a].addedAt) ?? t) - (toDay(sched[b].addedAt) ?? t))
+  stubborn.sort((a, b) => {
+    const byCount = sched[b].wrongCount - sched[a].wrongCount
+    if (byCount !== 0 || !hasWeight) return byCount
+    return weightOf(b) - weightOf(a)
+  })
+  newbie.sort((a, b) => {
+    const byAdded = (toDay(sched[a].addedAt) ?? t) - (toDay(sched[b].addedAt) ?? t)
+    if (byAdded !== 0 || !hasWeight) return byAdded
+    return weightOf(b) - weightOf(a)
+  })
   // 「最久没碰」只用来决定**补位顺序**：候选已经被 REST_DUE_WINDOW 限制在「2 天内到期」，
   // 所以这里的排序不会再挑出刚复习过的题。
   rest.sort((a, b) => {
@@ -306,45 +336,47 @@ export function selectDailyWrong(args: SelectDailyArgs): string[] {
     const da = dueDay(sched[a], t)
     const db = dueDay(sched[b], t)
     if (da !== db) return da - db
-    return (toDay(sched[a].addedAt) ?? t) - (toDay(sched[b].addedAt) ?? t)
+    const byAdded = (toDay(sched[a].addedAt) ?? t) - (toDay(sched[b].addedAt) ?? t)
+    if (byAdded !== 0 || !hasWeight) return byAdded
+    return weightOf(b) - weightOf(a)
   })
 
-  const selected = dueOrdered.slice(0, target)
-  const seen = new Set(selected)
+  const selected: string[] = []
+  const seen = new Set<string>()
 
-  for (const qid of rotateByTopic(
-    stubborn,
+  /**
+   * 按 pool 顺序取题，并在取题时执行可选题型的每日上限。
+   * 上限用完后直接跳过，不占 taken 名额，继续从同池后面的题补足。
+   */
+  const take = (pool: string[], limit: number) => {
+    let taken = 0
+    for (const qid of pool) {
+      if (selected.length >= target || taken >= limit) break
+      if (seen.has(qid) || exclude.has(qid)) continue
+      if (cap && cap.isCapped(qid)) {
+        if (cappedUsed >= capLimit) continue
+        cappedUsed += 1
+      }
+      selected.push(qid)
+      seen.add(qid)
+      taken += 1
+    }
+  }
+
+  take(dueOrdered, target)
+  take(
+    rotateByTopic(stubborn, Number.POSITIVE_INFINITY, topicOf, new Set([...seen, ...exclude])),
     Math.min(target - selected.length, maxStubborn),
-    topicOf,
-    new Set([...seen, ...exclude]),
-  )) {
-    if (selected.length >= target) break
-    selected.push(qid)
-    seen.add(qid)
-  }
-
-  for (const qid of rotateByTopic(
-    newbie,
+  )
+  take(
+    rotateByTopic(newbie, Number.POSITIVE_INFINITY, topicOf, new Set([...seen, ...exclude])),
     target - selected.length,
-    topicOf,
-    new Set([...seen, ...exclude]),
-  )) {
-    if (selected.length >= target) break
-    selected.push(qid)
-    seen.add(qid)
-  }
-
+  )
   // ② 池子不闲置，但补位有上限：每天最多补 REST_MAX_FILL 道，且只从「2 天内到期」里取
-  for (const qid of rotateByTopic(
-    rest,
+  take(
+    rotateByTopic(rest, Number.POSITIVE_INFINITY, topicOf, new Set([...seen, ...exclude])),
     Math.min(target - selected.length, REST_MAX_FILL),
-    topicOf,
-    new Set([...seen, ...exclude]),
-  )) {
-    if (selected.length >= target) break
-    selected.push(qid)
-    seen.add(qid)
-  }
+  )
 
   return selected
 }

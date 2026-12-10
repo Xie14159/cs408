@@ -59,6 +59,7 @@ import {
   type WrongSched,
 } from '@/lib/ebbinghaus'
 import { cn } from '@/lib/utils'
+import { CODE_DAILY_CAP, CODE_WEIGHT, isCodeQuestion } from '@/lib/question-meta'
 
 /** 每日两池：单选 15 道约 10 分钟；综合应用题单题 15–25 分钟，单独配额 2 道，不挤占单选。 */
 const DAILY_SINGLE_TARGET = 15
@@ -225,6 +226,17 @@ export function DailyView() {
   )
 
   const topicOf = React.useCallback((qid: string) => getQuestion(qid)?.topic ?? '', [])
+  /**
+   * 代码题只在大题模式降权：优先乘 0.3，且当天最多 1 道。
+   * 显式真题 qid + 题干正则兜底，不能用 code 字段判断（很多计算题也带代码段）。
+   */
+  const codeMeta = React.useMemo(() => {
+    const isCode = (qid: string) => isCodeQuestion(getQuestion(qid))
+    return {
+      isCode,
+      weightOf: (qid: string) => (isCode(qid) ? CODE_WEIGHT : 1),
+    }
+  }, [])
 
   // 首次进入：单选 15 + 大题 2 两个池分别抽，拼成一批；单选在前、大题在后。
   // 之后两个模式只做视图过滤：切模式不会自动加新题，当前模式没题只给“再开一组”按钮；
@@ -247,6 +259,12 @@ export function DailyView() {
         target: DAILY_APP_TARGET,
         topicOf,
         exclude: appExcluded,
+        weightOf: codeMeta.weightOf,
+        weightedCap: {
+          isCapped: codeMeta.isCode,
+          limit: CODE_DAILY_CAP,
+          used: 0,
+        },
       })
       const picked = [...pickedSingles, ...pickedApps]
       if (picked.length > 0) assignDaily(picked)
@@ -276,6 +294,17 @@ export function DailyView() {
       target: removed,
       exclude: new Set([...current, ...modeExclude, ...latestProcessed]),
       topicOf,
+      // 补位只统计“补位后仍在场”的当前模式题：被 removed 的代码题要释放当天配额。
+      ...(mode === 'application'
+        ? {
+            weightOf: codeMeta.weightOf,
+            weightedCap: {
+              isCapped: codeMeta.isCode,
+              limit: CODE_DAILY_CAP,
+              used: kept.filter(codeMeta.isCode).length,
+            },
+          }
+        : {}),
     })
     const next = [...current.filter((qid) => !isMode(qid)), ...kept, ...replacement].sort(
       (a, b) => Number(isApplication(a)) - Number(isApplication(b)),
@@ -288,6 +317,7 @@ export function DailyView() {
     sched,
     today,
     topicOf,
+    codeMeta,
     singleExcluded,
     appExcluded,
     modeExclude,
@@ -486,6 +516,17 @@ export function DailyView() {
         target: modeTarget,
         exclude: latestExclude,
         topicOf,
+        // 追加批次沿用当天已安排的代码题配额，避免“再开一组”绕过每日 1 道上限。
+        ...(mode === 'application'
+          ? {
+              weightOf: codeMeta.weightOf,
+              weightedCap: {
+                isCapped: codeMeta.isCode,
+                limit: CODE_DAILY_CAP,
+                used: current.filter(codeMeta.isCode).length,
+              },
+            }
+          : {}),
       })
       if (picked.length === 0) {
         toast({
