@@ -64,6 +64,9 @@ import { cn } from '@/lib/utils'
 const DAILY_SINGLE_TARGET = 15
 const DAILY_APP_TARGET = 2
 
+type DailyMode = 'single' | 'application'
+const DAILY_MODE_KEY = '408lab.daily-mode'
+
 /**
  * 每日推送的年份上限：2022 及以后是还没做的整卷，不能提前塞进每日错题里泄题。
  * 2020、2021 只在 2026-11-29 当天临时排除（刚看过这两年的解析），之后可恢复推送。
@@ -89,6 +92,27 @@ export function DailyView() {
   const { toast } = useToast()
 
   const today = dateKey()
+  /** 两个模式只影响“看哪一池”，不改变 assignedDaily 的日期结构；刷新后保留上次模式。 */
+  const [mode, setMode] = React.useState<DailyMode>('single')
+  const [modeReady, setModeReady] = React.useState(false)
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(DAILY_MODE_KEY)
+      if (saved === 'single' || saved === 'application') setMode(saved)
+    } catch {
+      /* 隐私模式读不到 localStorage，保持默认单选 */
+    } finally {
+      setModeReady(true)
+    }
+  }, [])
+  const switchMode = React.useCallback((next: DailyMode) => {
+    setMode(next)
+    try {
+      window.localStorage.setItem(DAILY_MODE_KEY, next)
+    } catch {
+      /* 写不进去也不影响本次会话 */
+    }
+  }, [])
   /** 当天临时排除的年份（2020/2021 刚看过解析，今天不推） */
   const todayBlockedYears = React.useMemo(
     () => new Set(DAILY_TODAY_BLOCKED[today] ?? []),
@@ -107,6 +131,14 @@ export function DailyView() {
   )
   const isSingle = React.useCallback((qid: string) => getQuestion(qid)?.type === 'single', [])
   const isApplication = React.useCallback((qid: string) => getQuestion(qid)?.type === 'application', [])
+  /** 当前模式的题型、配额与文字，页面所有“本批”统计都只看这一池。 */
+  const isMode = React.useCallback(
+    (qid: string) => (mode === 'single' ? isSingle(qid) : isApplication(qid)),
+    [mode, isSingle, isApplication],
+  )
+  const modeTarget = mode === 'single' ? DAILY_SINGLE_TARGET : DAILY_APP_TARGET
+  const modeLabel = mode === 'single' ? '单选' : '大题'
+  const modeQuestionLabel = mode === 'single' ? '单选题' : '大题'
 
   /** 本页所有抽题、展示与统计共用的排除集：缺题、非法题型及受限年份都在此拦截。 */
   const dailyExcluded = React.useMemo(() => {
@@ -132,6 +164,11 @@ export function DailyView() {
     }
     return blocked
   }, [sched, dailyExcluded, isSingle])
+  /** 当前模式选池：只排除另一题型，保证“再开一组”不会跨模式拿题。 */
+  const modeExclude = React.useMemo(
+    () => (mode === 'single' ? singleExcluded : appExcluded),
+    [mode, singleExcluded, appExcluded],
+  )
 
   // 历史错题补登也按同一口径登记单选和大题；计数与点击时的白名单使用同一 predicate。
   const importableQids = React.useMemo(() => {
@@ -181,14 +218,21 @@ export function DailyView() {
     () => new Set(processedMap[today] ?? []),
     [processedMap, today],
   )
+  /** 当前模式在今日安排里的题；另一个模式仍留在同一个数组里，切过去就能看到。 */
+  const assignedMode = React.useMemo(
+    () => (assigned ?? []).filter(isMode),
+    [assigned, isMode],
+  )
 
   const topicOf = React.useCallback((qid: string) => getQuestion(qid)?.topic ?? '', [])
 
   // 首次进入：单选 15 + 大题 2 两个池分别抽，拼成一批；单选在前、大题在后。
-  // 已有旧题单只做“同类型 1:1 补位”：不自动给今天的纯单选批次塞大题，是否补由用户点按钮决定。
+  // 之后两个模式只做视图过滤：切模式不会自动加新题，当前模式没题只给“再开一组”按钮；
+  // 切模式最多清理当前模式已失效的旧题，不会替另一个模式抽题。
+  // 已有旧题单只做“当前题型 1:1 补位”：掉了几道单选补几道单选，不会跨模式拿题。
   // 只改 assignedDaily，不删除或顺延任何 records/sched，也不清 processedDaily/dailyDone。
   React.useEffect(() => {
-    if (pack) return
+    if (pack || !modeReady) return
     if (assigned === undefined) {
       const pickedSingles = selectDailyWrong({
         sched,
@@ -215,43 +259,40 @@ export function DailyView() {
     const state = useProgress.getState()
     const current = state.assignedDaily[today]
     if (!current?.length) return
-    const kept = current.filter((qid) => isDailyEligible(qid))
-    const removedSingles = current.filter((qid) => !isDailyEligible(qid) && isSingle(qid)).length
-    const removedApps = current.filter((qid) => !isDailyEligible(qid) && isApplication(qid)).length
-    if (kept.length === current.length) return
+    const currentMode = current.filter(isMode)
+    // 当前模式还没有题：留给页面上的「再开一组」显式动作，不在 effect 里自动写。
+    if (currentMode.length === 0) return
+    const kept = currentMode.filter((qid) => isDailyEligible(qid))
+    if (kept.length === currentMode.length) return
+    const removed = currentMode.length - kept.length
     const latestProcessed = new Set([
       ...(state.processedDaily[today] ?? []),
       ...Object.keys(state.dailyDone[today] ?? {}),
     ])
-    // 同类型补位：掉了几道单选补几道单选，掉了几道大题补几道大题；不为凑数跨题型。
-    const replacementSingles = selectDailyWrong({
+    // 同题型补位：当前模式掉了几道补几道，绝不跨模式凑数。
+    const replacement = selectDailyWrong({
       sched: state.sched,
       today,
-      target: removedSingles,
-      exclude: new Set([...current, ...singleExcluded, ...latestProcessed]),
+      target: removed,
+      exclude: new Set([...current, ...modeExclude, ...latestProcessed]),
       topicOf,
     })
-    const replacementApps = selectDailyWrong({
-      sched: state.sched,
-      today,
-      target: removedApps,
-      exclude: new Set([...current, ...appExcluded, ...latestProcessed]),
-      topicOf,
-    })
-    const next = [...kept, ...replacementSingles, ...replacementApps].sort(
+    const next = [...current.filter((qid) => !isMode(qid)), ...kept, ...replacement].sort(
       (a, b) => Number(isApplication(a)) - Number(isApplication(b)),
     )
     replaceDaily(current, next)
   }, [
     pack,
+    modeReady,
     assigned,
     sched,
     today,
     topicOf,
     singleExcluded,
     appExcluded,
+    modeExclude,
     isDailyEligible,
-    isSingle,
+    isMode,
     isApplication,
     assignDaily,
     replaceDaily,
@@ -263,7 +304,7 @@ export function DailyView() {
   // 展示顺序固定：单选全部在前，综合应用题在后（同类型内保持原顺序）。
   const list = React.useMemo(
     () =>
-      (assigned ?? [])
+      assignedMode
         .filter(
           (qid) =>
             sched[qid] &&
@@ -271,7 +312,7 @@ export function DailyView() {
             (sched[qid].active !== false || processed.has(qid)),
         )
         .sort((a, b) => Number(isApplication(a)) - Number(isApplication(b))),
-    [assigned, sched, processed, dailyExcluded, isApplication],
+    [assignedMode, sched, processed, dailyExcluded, isApplication],
   )
   const pending = list.filter((qid) => !processed.has(qid))
 
@@ -287,6 +328,7 @@ export function DailyView() {
     const others: string[] = []
     for (const [qid, rec] of Object.entries(sched)) {
       if (!rec.active || rec.wrongCount <= 0) continue
+      if (!isMode(qid)) continue
       if (inBatch.has(qid)) continue
       if (dailyExcluded.has(qid)) continue
       // 折叠区只放到期/逾期题；还在间隔期内的题不提前拉出（DS D2）
@@ -297,10 +339,8 @@ export function DailyView() {
     return priorityOrder(sched, others, t).sort(
       (a, b) => Number(isApplication(a)) - Number(isApplication(b)),
     )
-  }, [sched, list, today, dailyExcluded, isApplication])
+  }, [sched, list, today, dailyExcluded, isMode, isApplication])
   const otherVisible = showOther ? otherPool.slice(0, otherLimit) : []
-  const otherSingleCount = otherPool.filter((qid) => !isApplication(qid)).length
-  const otherAppCount = otherPool.length - otherSingleCount
 
   /** 今天已处理（含「看答案」）；进度条把看答案单独标出来，避免显得全做完了 */
   const doneCount = React.useMemo(
@@ -412,91 +452,49 @@ export function DailyView() {
     }
   }, [sched, today, dailyExcluded, isApplication])
 
+  const modeEmpty = assigned !== undefined && (assignedMode.length === 0 || list.length === 0)
+  const [startingMore, setStartingMore] = React.useState(false)
+  const startingMoreRef = React.useRef(false)
   const startMore = () => {
-    // “再开一组”也按两池配额追加：15 单选 + 2 大题，单选不足时不会拿大题凑数。
-    const pickedSingles = selectDailyWrong({
-      sched,
-      today,
-      target: DAILY_SINGLE_TARGET,
-      exclude: new Set([...list, ...singleExcluded]),
-      topicOf,
-    })
-    const pickedApps = selectDailyWrong({
-      sched,
-      today,
-      target: DAILY_APP_TARGET,
-      exclude: new Set([...list, ...appExcluded]),
-      topicOf,
-    })
-    const picked = [...pickedSingles, ...pickedApps]
-    if (picked.length === 0) {
-      toast({ title: '没有可追加的题', description: '到期题已经都在本批里了' })
-      return
-    }
-    assignDaily(picked)
-    toast({
-      title: `已追加 ${picked.length} 道`,
-      description: `单选 ${pickedSingles.length} 道 · 大题 ${pickedApps.length} 道`,
-    })
-  }
-
-  /**
-   * 今日已有纯单选批次时，不自动改用户计划；给一个显式按钮补 2 道大题。
-   * 幂等：已有大题、已清空今日、或大题池没有到期题时不显示/不追加。
-   */
-  const [supplementing, setSupplementing] = React.useState(false)
-  const supplementingRef = React.useRef(false)
-  const assignedApps = React.useMemo(
-    () =>
-      (assigned ?? []).filter(
-        (qid) => isApplication(qid) && sched[qid]?.active !== false,
-      ),
-    [assigned, sched, isApplication],
-  )
-  const canSupplementApps =
-    !pack &&
-    assigned !== undefined &&
-    assigned.length > 0 &&
-    assignedApps.length === 0 &&
-    stats.dueApp > 0
-  const supplementApps = () => {
-    if (supplementingRef.current) return
-    supplementingRef.current = true
-    setSupplementing(true)
+    if (!modeReady || startingMoreRef.current) return
+    startingMoreRef.current = true
+    setStartingMore(true)
     try {
+      // 只追加当前模式的配额：单选模式 15 道，大题模式 2 道，不跨模式凑数。
       const state = useProgress.getState()
       const current = state.assignedDaily[today] ?? []
-      if (
-        current.length === 0 ||
-        current.some(
-          (qid) => isApplication(qid) && state.sched[qid]?.active !== false,
-        )
-      )
-        return
+      // 排除集按点击瞬间的 sched 重算，避免多标签页/刚作答后沿用旧闭包。
+      const latestExclude = new Set<string>([
+        ...current,
+        ...(state.processedDaily[today] ?? []),
+        ...Object.keys(state.dailyDone[today] ?? {}),
+      ])
+      for (const qid of Object.keys(state.sched)) {
+        if (!isDailyEligible(qid)) latestExclude.add(qid)
+        if (mode === 'single' ? isApplication(qid) : isSingle(qid)) latestExclude.add(qid)
+      }
       const picked = selectDailyWrong({
         sched: state.sched,
         today,
-        target: DAILY_APP_TARGET,
-        exclude: new Set([
-          ...current,
-          ...appExcluded,
-          ...(state.processedDaily[today] ?? []),
-          ...Object.keys(state.dailyDone[today] ?? {}),
-        ]),
+        target: modeTarget,
+        exclude: latestExclude,
         topicOf,
       })
       if (picked.length === 0) {
-        toast({ title: '没有可补的大题', description: '大题池里暂时没有到期题' })
+        toast({
+          title: modeEmpty ? `没有可开的${modeQuestionLabel}` : `没有可追加的${modeQuestionLabel}`,
+          description: `${modeLabel}池里暂时没有到期题`,
+        })
         return
       }
       assignDaily(picked)
       toast({
-        title: `已补入 ${picked.length} 道大题`,
-        description: '接在今日单选之后，不改变已有安排',
+        title: modeEmpty ? `已开始 ${picked.length} 道${modeLabel}` : `已追加 ${picked.length} 道${modeLabel}`,
+        description: modeEmpty ? '只安排当前模式，另一个模式不受影响' : '只追加当前模式，不改变已有安排',
       })
     } finally {
-      supplementingRef.current = false
-      setSupplementing(false)
+      startingMoreRef.current = false
+      setStartingMore(false)
     }
   }
 
@@ -548,8 +546,49 @@ export function DailyView() {
             <p className="font-mono text-xs text-primary">$ python review.py --today</p>
             <h1 className="text-2xl font-bold">每日错题</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              <b className="text-foreground">每日 {DAILY_SINGLE_TARGET} 道单选 + {DAILY_APP_TARGET} 道大题。</b>
-              单选在前、大题在后；到期优先、逾期越久越靠前。大题先自评「做对/做错」；点「查看参考答案」按看答案处理，不推进。
+              <b className="text-foreground">
+                当前是
+                {mode === 'single'
+                  ? `单选模式：每天 ${DAILY_SINGLE_TARGET} 道单选`
+                  : `大题模式：每天 ${DAILY_APP_TARGET} 道综合应用题`}
+                。
+              </b>
+              {mode === 'single'
+                ? '到期优先、逾期越久越靠前；做完自动回写曲线。'
+                : '每道 15–25 分钟；先自评「做对/做错」；点「查看参考答案」按看答案处理，不推进。'}
+            </p>
+            <div className="mt-3 inline-flex rounded-lg border bg-muted/40 p-1" aria-label="每日错题模式">
+              <button
+                type="button"
+                aria-pressed={mode === 'single'}
+                onClick={() => switchMode('single')}
+                className={cn(
+                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+                  mode === 'single'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                单选模式
+                <span className="ml-1.5 font-mono text-[10px] opacity-60">{DAILY_SINGLE_TARGET} 道</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'application'}
+                onClick={() => switchMode('application')}
+                className={cn(
+                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+                  mode === 'application'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                大题模式
+                <span className="ml-1.5 font-mono text-[10px] opacity-60">{DAILY_APP_TARGET} 道</span>
+              </button>
+            </div>
+            <p className="mt-1 font-mono text-[10px] text-muted-foreground/70">
+              两个模式独立进度；切模式不会自动加题，缺题时点「再开一组」。
             </p>
             {importMsg && <p className="mt-2 font-mono text-xs text-primary">{importMsg}</p>}
           </div>
@@ -565,28 +604,26 @@ export function DailyView() {
                 导入已有错题（{importable} 道）
               </Button>
             )}
-            {canSupplementApps && (
-              <Button
-                variant="outline"
-                className="gap-2 border-amber-500/50 font-mono text-xs text-amber-700 hover:text-amber-800 dark:text-amber-300"
-                onClick={supplementApps}
-                disabled={supplementing}
-                title="今日已有单选批次，手动补入 2 道到期大题"
-              >
-                <Plus className="h-4 w-4" />
-                {supplementing ? '补入中…' : `补入今日大题（${DAILY_APP_TARGET} 道）`}
-              </Button>
-            )}
-            <Button variant="outline" className="gap-2 font-mono text-xs" onClick={startMore}>
+            <Button
+              variant="outline"
+              className="gap-2 font-mono text-xs"
+              onClick={startMore}
+              disabled={startingMore || !modeReady}
+              title={modeEmpty ? `开始当前模式的 ${modeTarget} 道${modeLabel}` : `追加 ${modeTarget} 道${modeLabel}`}
+            >
               <Plus className="h-4 w-4" />
-              再开一组（{DAILY_SINGLE_TARGET} 单选 + {DAILY_APP_TARGET} 大题）
+              {startingMore
+                ? '抽取中…'
+                : modeEmpty
+                  ? `开始 ${modeTarget} 道${modeLabel}`
+                  : `再开一组（${modeTarget} ${modeLabel}）`}
             </Button>
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button
                   variant="ghost"
                   className="gap-2 font-mono text-xs text-muted-foreground"
-                  title="剩余题顺延到明天，今日安排归零"
+                  title="两个模式的剩余题都顺延到明天，今日安排归零"
                 >
                   <Trash2 className="h-4 w-4" />
                   清空今日
@@ -594,9 +631,9 @@ export function DailyView() {
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>清空今日安排？</AlertDialogTitle>
+                  <AlertDialogTitle>清空今日两个模式？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    本批还剩 {pending.length} 道没处理，会顺延到明天；今天的安排归零，且今天不再自动补题。
+                    当前模式还剩 {pending.length} 道没处理；清空后单选模式和大题模式都会归零，且今天不再自动补题。
                     已答过的判定也会一并清掉，不能撤销。
                   </AlertDialogDescription>
                 </AlertDialogHeader>
@@ -616,8 +653,7 @@ export function DailyView() {
               <span className="text-muted-foreground">
                 本批进度 <b className="tabular-nums text-foreground">{doneCount}/{total}</b>
                 <span className="ml-2 opacity-80">
-                  单选 {singleDone}/{singleList.length}
-                  {appList.length > 0 && ` · 大题 ${appDone}/${appList.length}`}
+                  {mode === 'single' ? `单选 ${singleDone}/${singleList.length}` : `大题 ${appDone}/${appList.length}`}
                 </span>
                 {peekCount > 0 && <span className="ml-1 opacity-70">（含看答案 {peekCount}）</span>}
               </span>
@@ -632,7 +668,7 @@ export function DailyView() {
               {breakdown.fresh > 0 && <span>新题 {breakdown.fresh}</span>}
               {breakdown.fill > 0 && <span>补位 {breakdown.fill}</span>}
               <span className="text-muted-foreground/60">
-                {DAILY_SINGLE_TARGET} 单选 + {DAILY_APP_TARGET} 大题为每日上限；补位只补 {REST_DUE_WINDOW} 天内到期、每天最多 {REST_MAX_FILL} 道
+                {modeLabel}模式上限 {modeTarget} 道；补位只补 {REST_DUE_WINDOW} 天内到期、每天最多 {REST_MAX_FILL} 道
               </span>
               <details className="ml-auto">
                 <summary className="cursor-pointer select-none text-muted-foreground/70 hover:text-foreground">
@@ -722,19 +758,31 @@ export function DailyView() {
       {list.length === 0 ? (
         <Card className="flex flex-col items-center gap-3 py-12 text-center">
           <Check className="h-8 w-8 text-emerald-500" />
-          <p className="text-lg font-semibold">今天还没有安排</p>
-          <p className="text-sm text-muted-foreground">
-            {stats.dueToday > 0
-              ? `点右上角「再开一组」重新抽 ${DAILY_SINGLE_TARGET} 单选 + ${DAILY_APP_TARGET} 大题。`
-              : '今天没有到期题，休息也是复习的一部分。'}
+          <p className="text-lg font-semibold">当前模式今天还没有安排</p>
+          <p className="max-w-md text-sm text-muted-foreground">
+            {mode === 'single'
+              ? stats.dueSingle > 0
+                ? `单选池有 ${stats.dueSingle} 道到期，点下面按钮开始。`
+                : stats.dueApp > 0
+                  ? '单选池今天没有到期题；大题池还有到期题，可以切到大题模式。'
+                  : '单选池今天没有到期题，休息也是复习的一部分。'
+              : stats.dueApp > 0
+                ? `大题池有 ${stats.dueApp} 道到期，点下面按钮开始。`
+                : stats.dueSingle > 0
+                  ? '大题池今天没有到期题；单选池还有到期题，可以切到单选模式。'
+                  : '大题池今天没有到期题，休息也是复习的一部分。'}
           </p>
+          <Button className="gap-2 font-mono text-xs" onClick={startMore} disabled={startingMore || !modeReady}>
+            <Plus className="h-4 w-4" />
+            {startingMore ? '抽取中…' : `开始 ${modeTarget} 道${modeLabel}`}
+          </Button>
         </Card>
       ) : (
         <div className="flex flex-col gap-3">
           {pending.length === 0 && (
             <Card className="flex flex-col items-center gap-2 py-6 text-center">
               <Check className="h-7 w-7 text-emerald-500" />
-              <p className="text-base font-semibold">今天这批做完了</p>
+              <p className="text-base font-semibold">本模式这批做完了</p>
               <p className="text-sm text-muted-foreground">
                 回写了 {doneCount} 道。答过的题留在下面，可以看答案和解析；想加练就点右上角「再开一组」。
               </p>
@@ -749,7 +797,7 @@ export function DailyView() {
                 {idx === firstAppIndex && (
                   <div className="mt-2 flex items-center gap-2">
                     <span className="font-mono text-xs font-semibold text-amber-700 dark:text-amber-300">
-                      大题 · 综合应用题
+                      大题模式 · 综合应用题
                     </span>
                     <span className="font-mono text-[11px] text-muted-foreground">
                       {appList.length} 道 · 先自评，再看参考答案
@@ -786,7 +834,7 @@ export function DailyView() {
             )}
             <span className="text-sm font-medium">其他待练错题（逾期优先）</span>
             <span className="font-mono text-xs text-muted-foreground">
-              {otherPool.length} 道（单选 {otherSingleCount} · 大题 {otherAppCount}）
+              {otherPool.length} 道（{modeLabel}）
             </span>
             <span className="ml-auto font-mono text-[11px] text-muted-foreground/70">
               本批之外 · 不占今日安排
