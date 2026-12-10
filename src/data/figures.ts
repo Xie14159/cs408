@@ -171,7 +171,6 @@ export const FIGURES: Record<string, string> = {
   'q-2016-15': '/figures/q-2016-15.png',
   'q-2016-27': '/figures/q-2016-27.png',
   'q-2016-28': '/figures/q-2016-28.png',
-  'q-2016-30': '/figures/q-2016-30.png',
   'q-2017-14': '/figures/q-2017-14.png',
   'q-2018-25': '/figures/q-2018-25.png',
   'q-2024-12': '/figures/q-2024-12.png',
