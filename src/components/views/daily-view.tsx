@@ -69,14 +69,12 @@ type DailyMode = 'single' | 'application'
 const DAILY_MODE_KEY = '408lab.daily-mode'
 
 /**
- * 每日推送的年份上限：2022 及以后是还没做的整卷，不能提前塞进每日错题里泄题。
- * 2020、2021 只在 2026-11-29 当天临时排除（刚看过这两年的解析），之后可恢复推送。
- * 等整卷做完再把这个上限往上调；单选和大题共用同一上限。
+ * 每日错题不设年份上限：所有年份的错题都可以进入每日池。
+ * 只对“刚录入、还没复习过”的新错题给一个保底名额，避免它们被逾期几十天的老题
+ * 一直挤在后面；这不是年份限制，任何年份的新错题都适用。
  */
-const DAILY_MAX_YEAR = 2021
-const DAILY_TODAY_BLOCKED: Record<string, number[]> = {
-  '2026-11-29': [2020, 2021],
-}
+const FRESH_SINGLE_QUOTA = 3
+const FRESH_APP_QUOTA = 1
 
 export function DailyView() {
   const sched = useProgress((s) => s.sched)
@@ -114,24 +112,48 @@ export function DailyView() {
       /* 写不进去也不影响本次会话 */
     }
   }, [])
-  /** 当天临时排除的年份（2020/2021 刚看过解析，今天不推） */
-  const todayBlockedYears = React.useMemo(
-    () => new Set(DAILY_TODAY_BLOCKED[today] ?? []),
-    [today],
-  )
-
-  /** 每日错题的题型口径：单选和综合应用题都收；缺题、非法题型及受限年份一律排除。 */
-  const isDailyEligible = React.useCallback(
-    (qid: string) => {
-      const q = getQuestion(qid)
-      if (!q || (q.type !== 'single' && q.type !== 'application')) return false
-      if (q.year && (q.year > DAILY_MAX_YEAR || todayBlockedYears.has(q.year))) return false
-      return true
-    },
-    [todayBlockedYears],
-  )
+  /** 每日错题的题型口径：单选和综合应用题都收；缺题、非法题型一律排除。 */
+  const isDailyEligible = React.useCallback((qid: string) => {
+    const q = getQuestion(qid)
+    return !!q && (q.type === 'single' || q.type === 'application')
+  }, [])
   const isSingle = React.useCallback((qid: string) => getQuestion(qid)?.type === 'single', [])
   const isApplication = React.useCallback((qid: string) => getQuestion(qid)?.type === 'application', [])
+  /**
+   * 新错题保底：stage=0 且从未复习过、今天已到期的题，按录入日期从新到旧取前 N 道。
+   * 不按年份筛选；2026 只是恰好最新，换成任何年份的新错题同样会被优先安排。
+   */
+  const freshBoost = React.useCallback(
+    (
+      type: 'single' | 'application',
+      limit: number,
+      schedMap: Record<string, WrongSched>,
+      exclude: Set<string>,
+    ): string[] => {
+      const picked: { qid: string; addedAt: string; number: number }[] = []
+      const t = toDay(today) ?? 0
+      for (const [qid, rec] of Object.entries(schedMap)) {
+        if (exclude.has(qid)) continue
+        if (!rec.active || rec.wrongCount <= 0 || rec.stage !== 0 || rec.lastReviewedAt) continue
+        // 只提前拿“今天已经到期”的新错题；还没到复习日的不动，避免把间隔压成 0 天。
+        if (dueDay(rec, t) > t) continue
+        const q = getQuestion(qid)
+        if (!q || q.type !== type) continue
+        if (!isDailyEligible(qid)) continue
+        picked.push({ qid, addedAt: rec.addedAt || '', number: q.number })
+      }
+      return picked
+        .sort(
+          (a, b) =>
+            b.addedAt.localeCompare(a.addedAt) ||
+            a.number - b.number ||
+            (a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0),
+        )
+        .slice(0, limit)
+        .map((x) => x.qid)
+    },
+    [isDailyEligible, today],
+  )
   /** 当前模式的题型、配额与文字，页面所有“本批”统计都只看这一池。 */
   const isMode = React.useCallback(
     (qid: string) => (mode === 'single' ? isSingle(qid) : isApplication(qid)),
@@ -170,6 +192,15 @@ export function DailyView() {
     () => (mode === 'single' ? singleExcluded : appExcluded),
     [mode, singleExcluded, appExcluded],
   )
+  /** 今天已经作答/看答案的题：首次安排若遇到残缺 localStorage，也不能被重新塞回。 */
+  const answeredToday = React.useMemo(
+    () =>
+      new Set<string>([
+        ...(processedMap[today] ?? []),
+        ...Object.keys(dailyDone[today] ?? {}),
+      ]),
+    [processedMap, dailyDone, today],
+  )
 
   // 历史错题补登也按同一口径登记单选和大题；计数与点击时的白名单使用同一 predicate。
   const importableQids = React.useMemo(() => {
@@ -202,7 +233,7 @@ export function DailyView() {
     const raw = packOff ? null : getPackFor(today)
     if (!raw) return null
     const blocks = raw.blocks
-      .map((block) => ({ ...block, qids: block.qids.filter(isDailyEligible) }))
+      .map((block) => ({ ...block, qids: block.qids.filter((qid) => isDailyEligible(qid)) }))
       .filter((block) => block.qids.length > 0)
     const before = raw.blocks.reduce((sum, block) => sum + block.qids.length, 0)
     const after = blocks.reduce((sum, block) => sum + block.qids.length, 0)
@@ -246,19 +277,25 @@ export function DailyView() {
   React.useEffect(() => {
     if (pack || !modeReady) return
     if (assigned === undefined) {
+      const initialSingleExclude = new Set([...singleExcluded, ...answeredToday])
+      const initialAppExclude = new Set([...appExcluded, ...answeredToday])
+      const boostSingles = freshBoost('single', FRESH_SINGLE_QUOTA, sched, initialSingleExclude)
       const pickedSingles = selectDailyWrong({
         sched,
         today,
         target: DAILY_SINGLE_TARGET,
         topicOf,
-        exclude: singleExcluded,
+        exclude: initialSingleExclude,
+        boost: boostSingles,
       })
+      const boostApps = freshBoost('application', FRESH_APP_QUOTA, sched, initialAppExclude)
       const pickedApps = selectDailyWrong({
         sched,
         today,
         target: DAILY_APP_TARGET,
         topicOf,
-        exclude: appExcluded,
+        exclude: initialAppExclude,
+        boost: boostApps,
         weightOf: codeMeta.weightOf,
         weightedCap: {
           isCapped: codeMeta.isCode,
@@ -288,12 +325,20 @@ export function DailyView() {
       ...Object.keys(state.dailyDone[today] ?? {}),
     ])
     // 同题型补位：当前模式掉了几道补几道，绝不跨模式凑数。
+    const replacementExclude = new Set([...current, ...modeExclude, ...latestProcessed])
+    const replacementBoost = freshBoost(
+      mode,
+      Math.min(removed, mode === 'single' ? FRESH_SINGLE_QUOTA : FRESH_APP_QUOTA),
+      state.sched,
+      replacementExclude,
+    )
     const replacement = selectDailyWrong({
       sched: state.sched,
       today,
       target: removed,
-      exclude: new Set([...current, ...modeExclude, ...latestProcessed]),
+      exclude: replacementExclude,
       topicOf,
+      boost: replacementBoost,
       // 补位只统计“补位后仍在场”的当前模式题：被 removed 的代码题要释放当天配额。
       ...(mode === 'application'
         ? {
@@ -321,7 +366,9 @@ export function DailyView() {
     singleExcluded,
     appExcluded,
     modeExclude,
+    answeredToday,
     isDailyEligible,
+    freshBoost,
     isMode,
     isApplication,
     assignDaily,
@@ -510,12 +557,19 @@ export function DailyView() {
         if (!isDailyEligible(qid)) latestExclude.add(qid)
         if (mode === 'single' ? isApplication(qid) : isSingle(qid)) latestExclude.add(qid)
       }
+      const boost = freshBoost(
+        mode,
+        mode === 'single' ? FRESH_SINGLE_QUOTA : FRESH_APP_QUOTA,
+        state.sched,
+        latestExclude,
+      )
       const picked = selectDailyWrong({
         sched: state.sched,
         today,
         target: modeTarget,
         exclude: latestExclude,
         topicOf,
+        boost,
         // 追加批次沿用当天已安排的代码题配额，避免“再开一组”绕过每日 1 道上限。
         ...(mode === 'application'
           ? {
@@ -754,7 +808,7 @@ export function DailyView() {
             归档 <b className="tabular-nums text-foreground">{stats.archived}</b>
           </span>
           <span className="text-muted-foreground/60">顽固 {stats.stubborn} 道</span>
-          <span className="text-muted-foreground/60">年份上限 {DAILY_MAX_YEAR}（2022+ 防泄题）</span>
+          <span className="text-muted-foreground/60">不设年份上限 · 所有年份错题均可入池</span>
         </div>
 
         {/* 记忆曲线：折叠成一行，想看原理再展开 */}
@@ -1302,3 +1356,4 @@ function DailyGradeBadge({ grade, processed }: { grade?: string; processed: bool
   if (processed) return <span className="text-muted-foreground">今日已处理</span>
   return null
 }
+

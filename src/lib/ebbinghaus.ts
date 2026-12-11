@@ -239,6 +239,12 @@ export interface SelectDailyArgs {
   /** 顽固题最多补几道 */
   maxStubborn?: number
   /**
+   * 本次必须优先取出的题号（仍受 exclude、active 与题型配额约束）。
+   * 只由调用方传入已按业务规则筛好的少量题，例如刚做完的最新一年错题；
+   * 不参与池间排序，取出后再按原逻辑补足，避免改动艾宾浩斯的整体优先级。
+   */
+  boost?: Iterable<string>
+  /**
    * 题目优先级乘子（默认 1）。只在同逾期桶 / 同排序键内生效，
    * 不改变「逾期越久越优先」的桶间顺序，避免把紧急题压掉。
    */
@@ -281,6 +287,12 @@ export function selectDailyWrong(args: SelectDailyArgs): string[] {
   let cappedUsed = cap && Number.isFinite(cap.used) ? Math.max(0, cap.used) : 0
   const t = toDay(today)
   if (t === null || target <= 0) return []
+
+  // 调用方明确要求优先复习的题：只做“先取”处理，不改变其它题的相对顺序。
+  // 过滤掉已排除/已归档/无错次的题，避免把调用方的脏数据带进结果。
+  const boost = [...(args.boost ?? [])].filter(
+    (qid) => !exclude.has(qid) && sched[qid]?.active && sched[qid].wrongCount > 0,
+  )
 
   const due: string[] = []
   const stubborn: string[] = []
@@ -363,6 +375,7 @@ export function selectDailyWrong(args: SelectDailyArgs): string[] {
     }
   }
 
+  take(boost, boost.length)
   take(dueOrdered, target)
   take(
     rotateByTopic(stubborn, Number.POSITIVE_INFINITY, topicOf, new Set([...seen, ...exclude])),
