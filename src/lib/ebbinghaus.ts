@@ -289,10 +289,12 @@ export function selectDailyWrong(args: SelectDailyArgs): string[] {
   if (t === null || target <= 0) return []
 
   // 调用方明确要求优先复习的题：只做“先取”处理，不改变其它题的相对顺序。
-  // 过滤掉已排除/已归档/无错次的题，避免把调用方的脏数据带进结果。
-  const boost = [...(args.boost ?? [])].filter(
-    (qid) => !exclude.has(qid) && sched[qid]?.active && sched[qid].wrongCount > 0,
-  )
+  // 过滤掉已排除/已归档/无错次/尚未到期的题，避免把调用方的脏数据带进结果；
+  // 到期判断在这里再兜一次，boost 不能绕过艾宾浩斯的到期约束。
+  const boost = [...(args.boost ?? [])].filter((qid) => {
+    const rec = sched[qid]
+    return !!rec && !exclude.has(qid) && rec.active && rec.wrongCount > 0 && dueDay(rec, t) <= t
+  })
 
   const due: string[] = []
   const stubborn: string[] = []
@@ -456,6 +458,8 @@ export function applyReview(rec: WrongSched, grade: ReviewGrade, today: string):
 
   // 看了解析才懂：不动阶段、不加错次、不动连击，明天再来一次
   if (grade === 'peek') {
+    // 已归档的题不再因为“看解析”被重新激活；只有再答错才回池。
+    if (!rec.active) return rec
     return { ...rec, active: true, nextReviewAt: fromDay(t + 1), lastReviewedAt: today }
   }
 
