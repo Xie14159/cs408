@@ -725,7 +725,7 @@ export function DailyView() {
                 <Button
                   variant="ghost"
                   className="gap-2 font-mono text-xs text-muted-foreground"
-                  title="两个模式的剩余题都顺延到明天，今日安排归零"
+                  title="只清空当前模式的今日安排，剩余题顺延到明天"
                 >
                   <Trash2 className="h-4 w-4" />
                   清空今日
@@ -733,15 +733,15 @@ export function DailyView() {
               </AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>清空今日两个模式？</AlertDialogTitle>
+                  <AlertDialogTitle>清空今日（{modeLabel}模式）？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    当前模式还剩 {pending.length} 道没处理；清空后单选模式和大题模式都会归零，且今天不再自动补题。
-                    已答过的判定也会一并清掉，不能撤销。
+                    当前模式还剩 {pending.length} 道没处理；清空后只有{modeLabel}模式今天不再显示，
+                    {mode === 'single' ? '大题' : '单选'}模式不受影响。没做的题顺延到明天，答题记录不会删除。
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel>取消</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => clearToday()}>确认清空</AlertDialogAction>
+                  <AlertDialogAction onClick={() => clearToday(mode)}>确认清空</AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>

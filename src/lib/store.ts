@@ -168,8 +168,8 @@ interface ProgressState {
   replaceDaily: (expected: string[], qids: string[]) => boolean
   /** 顺延指定错题的到期日（默认 +1 天） */
   postponeDaily: (qids: string[], days?: number) => void
-  /** 清空今日：剩余题顺延到明天，今日安排与已处理都归零 */
-  clearToday: () => void
+  /** 清空今日：只清指定模式（缺省=两个模式都清）；该模式剩余题顺延到明天，今日安排里不再显示 */
+  clearToday: (mode?: 'single' | 'application') => void
   /** 批量登记历史错题（单选 + 综合）；传入白名单时只导入其中的题（空集合表示不导入） */
   importExistingWrong: (onlyQids?: ReadonlySet<string>) => number
   /** 并入外部错题本（不会 38 + 不熟 13），只在首次进入时跑一次，返回并入条数 */
@@ -631,16 +631,20 @@ export const useProgress = create<ProgressState>()(
           }
           return { sched: next }
         }),
-      clearToday: () =>
+      clearToday: (mode) =>
         set((s) => {
           const today = todayKey()
           const list = s.assignedDaily[today] ?? []
+          /** 不带模式时清两个池；带模式时只清该题型，另一个模式原样保留。 */
+          const inMode = (qid: string) =>
+            !mode || ALL_MAP.get(qid)?.type === (mode === 'single' ? 'single' : 'application')
           const processedToday = new Set([
             ...(s.processedDaily[today] ?? []),
             ...Object.keys(s.dailyDone[today] ?? {}),
           ])
+          const cleared = list.filter(inMode)
           const next = { ...s.sched }
-          for (const qid of list) {
+          for (const qid of cleared) {
             // 已作答的题保留它原本的复习安排；只把还没处理的题顺延到明天
             if (processedToday.has(qid)) continue
             const rec = next[qid]
@@ -648,11 +652,13 @@ export const useProgress = create<ProgressState>()(
           }
           return {
             sched: next,
-            // 空数组而非删 key：留着表示「今天已经安排过、被用户清空了」，避免自动重选
-            assignedDaily: { ...s.assignedDaily, [today]: [] },
-            processedDaily: { ...s.processedDaily, [today]: [] },
-            // 判定也一并清掉，否则重开后旧的对错标签还会锁住卡片
-            dailyDone: { ...s.dailyDone, [today]: {} },
+            // 只把当前模式的题从今日安排里摘掉，另一个模式原样保留
+            assignedDaily: { ...s.assignedDaily, [today]: list.filter((qid) => !inMode(qid)) },
+            // 摘掉的题记为今天已处理，避免「再开一组」当天又把它们抽回来；答题记录本身不动
+            processedDaily: {
+              ...s.processedDaily,
+              [today]: Array.from(new Set([...(s.processedDaily[today] ?? []), ...cleared])),
+            },
           }
         }),
 
