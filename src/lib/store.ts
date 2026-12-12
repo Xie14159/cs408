@@ -12,7 +12,9 @@ import {
   applyReview,
   applySkip,
   createSched,
+  dueDay,
   importSched,
+  toDay,
   type ReviewGrade,
   type WrongSched,
 } from '@/lib/ebbinghaus'
@@ -168,8 +170,8 @@ interface ProgressState {
   replaceDaily: (expected: string[], qids: string[]) => boolean
   /** 顺延指定错题的到期日（默认 +1 天） */
   postponeDaily: (qids: string[], days?: number) => void
-  /** 清空今日：只清指定模式（缺省=两个模式都清）；该模式剩余题顺延到明天，今日安排里不再显示 */
-  clearToday: (mode?: 'single' | 'application') => void
+  /** 清空今日：只清当前模式；该模式今天到期的题顺延到明天，今日安排里不再显示 */
+  clearToday: (mode: 'single' | 'application') => void
   /** 批量登记历史错题（单选 + 综合）；传入白名单时只导入其中的题（空集合表示不导入） */
   importExistingWrong: (onlyQids?: ReadonlySet<string>) => number
   /** 并入外部错题本（不会 38 + 不熟 13），只在首次进入时跑一次，返回并入条数 */
@@ -634,30 +636,37 @@ export const useProgress = create<ProgressState>()(
       clearToday: (mode) =>
         set((s) => {
           const today = todayKey()
+          const todayNum = toDay(today) ?? 0
           const list = s.assignedDaily[today] ?? []
-          /** 不带模式时清两个池；带模式时只清该题型，另一个模式原样保留。 */
-          const inMode = (qid: string) =>
-            !mode || ALL_MAP.get(qid)?.type === (mode === 'single' ? 'single' : 'application')
-          const processedToday = new Set([
-            ...(s.processedDaily[today] ?? []),
-            ...Object.keys(s.dailyDone[today] ?? {}),
-          ])
+          /** 只认当前题型；题库缺失的脏 qid 也归当前模式清掉，避免点了清空还有残留。 */
+          const inMode = (qid: string) => {
+            const type = ALL_MAP.get(qid)?.type
+            return mode === 'single' ? type !== 'application' : type !== 'single'
+          }
           const cleared = list.filter(inMode)
           const next = { ...s.sched }
           for (const qid of cleared) {
-            // 已作答的题保留它原本的复习安排；只把还没处理的题顺延到明天
-            if (processedToday.has(qid)) continue
             const rec = next[qid]
-            if (rec?.active) next[qid] = applyPostpone(rec, today, 1)
+            if (!rec?.active) continue
+            // 只顺延“今天仍到期”的题；已经排到未来的题保留原复习曲线
+            if (dueDay(rec, todayNum) > todayNum) continue
+            next[qid] = applyPostpone(rec, today, 1)
           }
           return {
             sched: next,
             // 只把当前模式的题从今日安排里摘掉，另一个模式原样保留
             assignedDaily: { ...s.assignedDaily, [today]: list.filter((qid) => !inMode(qid)) },
-            // 摘掉的题记为今天已处理，避免「再开一组」当天又把它们抽回来；答题记录本身不动
+            // 摘掉的题记为今天已处理，避免「再开一组」当天又把它们抽回来
             processedDaily: {
               ...s.processedDaily,
               [today]: Array.from(new Set([...(s.processedDaily[today] ?? []), ...cleared])),
+            },
+            // 当天判定标签只属于页面显示，跟清掉的题一起收起；复习记录本身不动
+            dailyDone: {
+              ...s.dailyDone,
+              [today]: Object.fromEntries(
+                Object.entries(s.dailyDone[today] ?? {}).filter(([qid]) => !inMode(qid)),
+              ),
             },
           }
         }),

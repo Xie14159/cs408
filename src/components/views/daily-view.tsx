@@ -736,7 +736,7 @@ export function DailyView() {
                   <AlertDialogTitle>清空今日（{modeLabel}模式）？</AlertDialogTitle>
                   <AlertDialogDescription>
                     当前模式还剩 {pending.length} 道没处理；清空后只有{modeLabel}模式今天不再显示，
-                    {mode === 'single' ? '大题' : '单选'}模式不受影响。没做的题顺延到明天，答题记录不会删除。
+                    {mode === 'single' ? '大题' : '单选'}模式不受影响。今天到期的题顺延到明天，答题记录不会删除。
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
