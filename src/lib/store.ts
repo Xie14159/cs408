@@ -13,6 +13,7 @@ import {
   applySkip,
   createSched,
   dueDay,
+  gradeForScore,
   importSched,
   toDay,
   type ReviewGrade,
@@ -110,6 +111,28 @@ export interface FavEntry {
   noteAt: number
 }
 
+/** 大题复盘的评分记录：只服务复盘页与统计，不参与每日批次判定 */
+export interface AppScoreEntry {
+  /** 本题得分；null 表示「没做，直接看答案」 */
+  score: number | null
+  /** 满分（题库 score） */
+  max: number
+  grade: ReviewGrade
+  /** 提交时间（毫秒），30 秒撤销窗口以此为起点 */
+  ts: number
+  /** 撤销快照：只存 applyReview 会改的字段，避免整条曲线长期驻留 */
+  prev?: Pick<WrongSched, 'stage' | 'nextReviewAt' | 'lastReviewedAt' | 'wrongCount' | 'gotStreak' | 'active'>
+  /** 写入后的曲线指纹；撤销时比对，防止覆盖窗口内其他路径的更新 */
+  token?: string
+  /** 写入后的做题记录指纹（attempts|lastAt）；窗口内又被刷题/拼卷改过则拒绝撤销 */
+  recordToken?: string
+  /** 撤销时一并回滚做题记录与当日计数 */
+  prevRecord?: QRecord
+  dailyDelta?: number
+  /** 评分前这道题是否已在 processedDaily；是则撤销时不能把批次进度一起抹掉 */
+  prevProcessed?: boolean
+}
+
 interface ProgressState {
   records: Record<string, QRecord>
   /** 'YYYY-MM-DD' -> 当日答题次数 */
@@ -125,6 +148,11 @@ interface ProgressState {
   processedDaily: Record<string, string[]>
   /** 'YYYY-MM-DD' -> 每日错题的判定档位（got / wrong / peek），用于答完后卡片状态与刷新后回显 */
   dailyDone: Record<string, Record<string, ReviewGrade>>
+  /**
+   * 'YYYY-MM-DD' -> 大题复盘的评分（qid -> 条目）。
+   * 与 dailyDone 分表存：复盘评分不写 dailyDone，避免污染「当日批次」的进度与档位回显。
+   */
+  appScores: Record<string, Record<string, AppScoreEntry>>
   /**
    * 'YYYY-MM-DD' -> 一日题包的作答结果（qid -> correct/wrong）。
    * 只服务「今日题包」，按日期隔离，次日自然失效，不参与正常抽题。
@@ -162,6 +190,17 @@ interface ProgressState {
   recordReview: (qid: string, grade: ReviewGrade) => void
   /** 每日错题答题即判分：正确→got、错误→wrong；未答先看答案走 peek。同一天同题只记一次 */
   recordDailyAnswer: (qid: string, correct: boolean, grade?: ReviewGrade) => void
+  /**
+   * 大题复盘子模式：按得分写曲线。
+   * 只写 processedDaily + appScores，**不写 dailyDone**——批次档位与复盘评分是两套语义。
+   */
+  recordApplicationScore: (qid: string, score: number) => { ok: boolean; reason?: string; grade?: ReviewGrade }
+  /** 大题复盘「没做，直接看答案」：按 peek 处理，锁定当日评分 */
+  recordApplicationPeek: (qid: string) => { ok: boolean; reason?: string }
+  /** 撤销 30 秒内的大题复盘评分：校验曲线指纹，被其他操作改过则拒绝 */
+  undoApplicationScore: (qid: string) => { ok: boolean; reason?: string }
+  /** 清理超过 60 秒的撤销快照（只留评分供统计），页面挂载时也调用一次 */
+  pruneAppScoreSnapshots: () => void
   /** 每日错题「没做」：不动阶段，只把到期日拉回今天 */
   skipReview: (qid: string) => void
   /** 把选题结果记入「今日已安排」（再开 10 道=并集追加） */
@@ -227,6 +266,49 @@ function withProcessed(
   return { [today]: Array.from(cur).sort() }
 }
 
+/** 大题复盘撤销窗口：30 秒 */
+export const APP_SCORE_UNDO_MS = 30_000
+/** 撤销快照保留 60 秒，之后只留分数供统计 */
+const APP_SCORE_SNAPSHOT_MS = 60_000
+
+/** 曲线指纹：撤销时比对，防止覆盖窗口内其他路径对同一题的更新 */
+function schedToken(rec: WrongSched): string {
+  return [rec.lastReviewedAt, rec.nextReviewAt, rec.stage, rec.wrongCount, rec.gotStreak, rec.active ? 1 : 0].join('|')
+}
+
+/** 做题记录指纹：撤销窗口内若被刷题/拼卷改过，lastAt 或 attempts 会变 */
+function recordToken(rec: QRecord | undefined): string {
+  return rec ? `${rec.attempts}|${rec.lastAt}` : 'none'
+}
+
+/**
+ * 清理撤销快照：超过 60 秒的条目只保留 score/grade/ts/max。
+ * 不删评分本身（统计要用），日期只保留最近 180 天，避免 localStorage 无限增长。
+ */
+function pruneAppScoreSnapshots(
+  all: Record<string, Record<string, AppScoreEntry>>,
+  today: string,
+): Record<string, Record<string, AppScoreEntry>> {
+  const now = Date.now()
+  const cutoffDay = addDays(today, -180)
+  const out: Record<string, Record<string, AppScoreEntry>> = {}
+  for (const [date, entries] of Object.entries(all)) {
+    if (date < cutoffDay) continue
+    const next: Record<string, AppScoreEntry> = {}
+    for (const [qid, entry] of Object.entries(entries)) {
+      if (!entry || typeof entry.ts !== 'number') continue
+      if (entry.prev && now - entry.ts > APP_SCORE_SNAPSHOT_MS) {
+        const { prev, token, prevRecord, dailyDelta, prevProcessed, recordToken, ...keep } = entry
+        next[qid] = keep
+      } else {
+        next[qid] = entry
+      }
+    }
+    if (Object.keys(next).length) out[date] = next
+  }
+  return out
+}
+
 export const useProgress = create<ProgressState>()(
   persist(
     (set, get) => ({
@@ -238,6 +320,7 @@ export const useProgress = create<ProgressState>()(
       assignedDaily: {},
       processedDaily: {},
       dailyDone: {},
+      appScores: {},
       packDone: {},
       packPick: {},
       packPrev: {},
@@ -569,6 +652,180 @@ export const useProgress = create<ProgressState>()(
             daily: { ...s.daily, [today]: (s.daily[today] ?? 0) + 1 },
           }
         }),
+
+      recordApplicationScore: (qid, score) => {
+        const s0 = get()
+        const rec = s0.sched[qid]
+        const q = ALL_MAP.get(qid)
+        const today = todayKey()
+        if (!rec || !q || q.type !== 'application') return { ok: false, reason: 'missing' }
+        const max = typeof q.score === 'number' && q.score > 0 ? q.score : 0
+        if (!max) return { ok: false, reason: 'missing-score' }
+        const existing = s0.appScores[today]?.[qid]
+        // 已评过分：一天只评一次；只有「看解析未填分」才允许补分，其余状态一律拒绝
+        if (existing && (existing.score !== null || existing.grade !== 'peek'))
+          return { ok: false, reason: 'exists' }
+        // 只有「已看解析未填分」才允许补分：它今天已经推过一次曲线，不能再走 processed 守卫
+        if (!existing && ((s0.processedDaily[today] ?? []).includes(qid) || reviewedToday(rec, today)))
+          return { ok: false, reason: 'processed' }
+        // 补分前确认中途没有别的入口动过这题，否则宁可拒绝也不覆盖别人的推进
+        if (existing?.recordToken && recordToken(s0.records[qid]) !== existing.recordToken)
+          return { ok: false, reason: 'changed-record' }
+        const clamped = Math.min(max, Math.max(0, Math.round(score * 2) / 2))
+        const grade = gradeForScore(clamped, max)
+        // 60 秒内快照还在 → 退回看解析之前，按真实分数重算曲线；
+        // 快照已被 prune 或曲线已被改过 → 只补分数与做题记录，曲线保持「看解析」那一档，不重复推进
+        const canRollback = !!existing?.prev && !!existing.token && schedToken(rec) === existing.token
+        const base: WrongSched = canRollback ? { ...rec, ...existing?.prev } : rec
+        const prev = canRollback
+          ? {
+              stage: base.stage,
+              nextReviewAt: base.nextReviewAt,
+              lastReviewedAt: base.lastReviewedAt,
+              wrongCount: base.wrongCount,
+              gotStreak: base.gotStreak,
+              active: base.active,
+            }
+          : undefined
+        const next = canRollback ? applyReview(base, grade, today, max > 0 ? clamped / max : undefined) : rec
+        const token = schedToken(next)
+        // 先算写入后的 records / daily，entry 里存的都是「写入前快照 + 写入后指纹」
+        const beforeRecord = existing ? existing.prevRecord ?? s0.records[qid] : s0.records[qid]
+        let records = s0.records
+        let daily = s0.daily
+        let writtenRecord: QRecord | undefined
+        if (grade !== 'peek') {
+          const correct = grade === 'got' || grade === 'slow'
+          writtenRecord = {
+            attempts: (beforeRecord?.attempts ?? 0) + 1,
+            correct: (beforeRecord?.correct ?? 0) + (correct ? 1 : 0),
+            wrong: (beforeRecord?.wrong ?? 0) + (correct ? 0 : 1),
+            lastResult: correct ? (beforeRecord?.lastResult ?? 'wrong') : 'wrong',
+            lastAt: Date.now(),
+          }
+          records = { ...records, [qid]: writtenRecord }
+          daily = { ...daily, [today]: (daily[today] ?? 0) + 1 }
+        }
+        const entry: AppScoreEntry = {
+          score: clamped,
+          max,
+          grade,
+          ts: Date.now(),
+          prev,
+          token,
+          // peek 不改 records，指纹沿用原记录；got/slow/wrong 用刚写入的记录
+          recordToken: recordToken(writtenRecord ?? beforeRecord),
+          prevRecord: beforeRecord,
+          dailyDelta: grade === 'peek' ? 0 : 1,
+          prevProcessed: (s0.processedDaily[today] ?? []).includes(qid),
+        }
+        // 复盘评分不写 dailyDone：批次档位只认「当日批次」里的自评/判分。
+        // peek 档不累计做题次数与错次（与 recordDailyAnswer 的 peek 完全同口径）。
+        set({
+          sched: { ...s0.sched, [qid]: next },
+          processedDaily: withProcessed(s0.processedDaily, qid, today),
+          appScores: pruneAppScoreSnapshots(
+            {
+              ...s0.appScores,
+              [today]: { ...(s0.appScores[today] ?? {}), [qid]: entry },
+            },
+            today,
+          ),
+          records,
+          daily,
+        })
+        return { ok: true, grade }
+      },
+
+      recordApplicationPeek: (qid) => {
+        const s0 = get()
+        const rec = s0.sched[qid]
+        const q = ALL_MAP.get(qid)
+        const today = todayKey()
+        if (!rec || !q || q.type !== 'application') return { ok: false, reason: 'missing' }
+        const max = typeof q.score === 'number' && q.score > 0 ? q.score : 0
+        if (s0.appScores[today]?.[qid]) return { ok: false, reason: 'exists' }
+        if ((s0.processedDaily[today] ?? []).includes(qid) || reviewedToday(rec, today))
+          return { ok: false, reason: 'processed' }
+        const prev = {
+          stage: rec.stage,
+          nextReviewAt: rec.nextReviewAt,
+          lastReviewedAt: rec.lastReviewedAt,
+          wrongCount: rec.wrongCount,
+          gotStreak: rec.gotStreak,
+          active: rec.active,
+        }
+        const next = applyReview(rec, 'peek', today)
+        const entry: AppScoreEntry = {
+          score: null,
+          max,
+          grade: 'peek',
+          ts: Date.now(),
+          prev,
+          token: schedToken(next),
+          prevRecord: s0.records[qid],
+          recordToken: recordToken(s0.records[qid]),
+          dailyDelta: 0,
+          prevProcessed: (s0.processedDaily[today] ?? []).includes(qid),
+        }
+        set({
+          sched: { ...s0.sched, [qid]: next },
+          processedDaily: withProcessed(s0.processedDaily, qid, today),
+          appScores: pruneAppScoreSnapshots(
+            { ...s0.appScores, [today]: { ...(s0.appScores[today] ?? {}), [qid]: entry } },
+            today,
+          ),
+        })
+        return { ok: true }
+      },
+
+      undoApplicationScore: (qid) => {
+        const s0 = get()
+        const today = todayKey()
+        const entry = s0.appScores[today]?.[qid]
+        const rec = s0.sched[qid]
+        if (!entry || !rec) return { ok: false, reason: 'none' }
+        if (Date.now() - entry.ts > APP_SCORE_UNDO_MS) return { ok: false, reason: 'expired' }
+        // 窗口内若题目被批次/拼卷/其他入口推过曲线，指纹会变：宁可拒绝也不覆盖
+        if (entry.token && schedToken(rec) !== entry.token) return { ok: false, reason: 'changed' }
+        // 做题记录同理：窗口内又被刷题/拼卷改过，撤销会抹掉那次作答
+        if (entry.recordToken && recordToken(s0.records[qid]) !== entry.recordToken)
+          return { ok: false, reason: 'changed-record' }
+        // 补分时可能已经没有曲线快照（看解析超过 60 秒被 prune）：此时曲线本就没动，只撤分数
+        const restored: WrongSched = entry.prev ? { ...rec, ...entry.prev } : rec
+        const processedDaily = { ...s0.processedDaily }
+        // 评分时若已有批次进度（理论上会被守卫拦下），撤销不能顺手把批次也抹掉
+        if (!entry.prevProcessed) {
+          const procToday = (processedDaily[today] ?? []).filter((x) => x !== qid)
+          if (procToday.length) processedDaily[today] = procToday
+          else delete processedDaily[today]
+        }
+        const records = { ...s0.records }
+        if (entry.prevRecord) records[qid] = entry.prevRecord
+        else delete records[qid]
+        const dailyDelta = entry.dailyDelta ?? 0
+        const daily = { ...s0.daily }
+        if (dailyDelta) daily[today] = Math.max(0, (daily[today] ?? 0) - dailyDelta)
+        const appScores = { ...s0.appScores }
+        const todayScores = { ...(appScores[today] ?? {}) }
+        delete todayScores[qid]
+        if (Object.keys(todayScores).length) appScores[today] = todayScores
+        else delete appScores[today]
+        set({
+          sched: { ...s0.sched, [qid]: restored },
+          processedDaily,
+          records,
+          daily,
+          appScores,
+        })
+        return { ok: true }
+      },
+
+      pruneAppScoreSnapshots: () => {
+        const s0 = get()
+        set({ appScores: pruneAppScoreSnapshots(s0.appScores, todayKey()) })
+      },
+
       skipReview: (qid) =>
         set((s) => {
           const rec = s.sched[qid]
@@ -740,6 +997,7 @@ export const useProgress = create<ProgressState>()(
           assignedDaily: {},
           processedDaily: {},
           dailyDone: {},
+          appScores: {},
           externalImportedAt: '',
         }),
       exportJSON: () => {
@@ -753,6 +1011,7 @@ export const useProgress = create<ProgressState>()(
           exams: s.exams,
           processedDaily: s.processedDaily,
           assignedDaily: s.assignedDaily,
+          appScores: s.appScores,
           externalImportedAt: s.externalImportedAt,
         })
       },
@@ -767,6 +1026,7 @@ export const useProgress = create<ProgressState>()(
           const favorites = { ...cur.favorites }
           const assignedDaily = { ...cur.assignedDaily }
           const processedDaily = { ...cur.processedDaily }
+          const appScores = { ...cur.appScores }
           if (data.records && typeof data.records === 'object' && !Array.isArray(data.records)) {
             for (const [qid, rec] of Object.entries(data.records)) {
               if (!rec || typeof rec !== 'object' || typeof (rec as any).lastAt !== 'number') continue
@@ -792,8 +1052,26 @@ export const useProgress = create<ProgressState>()(
           // 也不能用旧备份覆盖掉当天新安排的题。
           mergeDailyInto(assignedDaily, data.assignedDaily)
           mergeDailyInto(processedDaily, data.processedDaily)
+          // 复盘评分：同日同题取较新的一次，不覆盖本地更晚的记录
+          if (data.appScores && typeof data.appScores === 'object' && !Array.isArray(data.appScores)) {
+            for (const [date, entries] of Object.entries(data.appScores as Record<string, unknown>)) {
+              if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue
+              const merged = { ...(appScores[date] ?? {}) }
+              for (const [qid, entry] of Object.entries(entries as Record<string, unknown>)) {
+                const e = entry as AppScoreEntry
+                if (!e || typeof e.ts !== 'number') continue
+                const old = merged[qid]
+                if (!old || e.ts > old.ts) {
+                  // 跨设备恢复的撤销快照 token 对不上本地曲线，导入时只留分数与档位
+                  const { prev, token, prevRecord, dailyDelta, prevProcessed, recordToken, ...safe } = e
+                  merged[qid] = safe
+                }
+              }
+              appScores[date] = merged
+            }
+          }
           const externalImportedAt = pickNewerDate(cur.externalImportedAt, data.externalImportedAt)
-          set({ records, sched, favorites, exams, assignedDaily, processedDaily, externalImportedAt })
+          set({ records, sched, favorites, exams, assignedDaily, processedDaily, appScores, externalImportedAt })
           return { ok, skipped }
         } catch (e) {
           return { ok: 0, skipped: -1 }
@@ -818,6 +1096,7 @@ export const useProgress = create<ProgressState>()(
         assignedDaily: s.assignedDaily,
         processedDaily: s.processedDaily,
         dailyDone: s.dailyDone,
+        appScores: s.appScores,
         packDone: s.packDone,
         packPick: s.packPick,
         packPrev: s.packPrev,

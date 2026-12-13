@@ -20,6 +20,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
+import { Input } from '@/components/ui/input'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -37,7 +38,7 @@ import { DifficultyBadge, SourceBadge, SubjectBadge, TopicBadge, TypeBadge, Year
 import { getQuestion } from '@/data'
 import { getPackFor } from '@/data/today-pack'
 import { PackView } from '@/components/views/pack-view'
-import { useProgress, useUI } from '@/lib/store'
+import { useProgress, useUI, APP_SCORE_UNDO_MS } from '@/lib/store'
 import {
   ARCHIVE_GOT_STREAK,
   ARCHIVE_STAGE,
@@ -50,16 +51,20 @@ import {
   dateKey,
   dueDateOf,
   dueDay,
+  gradeForScore,
+  gradeLabel,
   nextGap,
   overdueDaysOf,
   priorityOrder,
   selectDailyWrong,
   stageLabel,
   toDay,
+  type ReviewGrade,
   type WrongSched,
 } from '@/lib/ebbinghaus'
 import { cn } from '@/lib/utils'
 import { CODE_DAILY_CAP, CODE_WEIGHT, isCodeQuestion } from '@/lib/question-meta'
+import { APP_REVIEW_PAGE_SIZE, collectAppReviewPool, orderAppReviewByYear } from '@/lib/app-review-order'
 
 /** 每日两池：单选 15 道约 10 分钟；综合应用题单题 15–25 分钟，单独配额 2 道，不挤占单选。 */
 const DAILY_SINGLE_TARGET = 15
@@ -67,6 +72,15 @@ const DAILY_APP_TARGET = 2
 
 type DailyMode = 'single' | 'application'
 const DAILY_MODE_KEY = '408lab.daily-mode'
+
+/** 大题模式内的两个子页：当日批次 / 复盘 */
+type AppTab = 'batch' | 'review'
+/** 复盘页的两种顺序：错题本顺序 / 年份 2026→2009 */
+type AppOrder = 'book' | 'year'
+const APP_TAB_KEY = '408lab.daily-app-tab'
+const APP_ORDER_KEY = '408lab.app-review-order'
+const APP_PAGE_KEY = '408lab.app-review-page'
+const APP_YEAR_PAGE_KEY = '408lab.app-review-year-page'
 
 /**
  * 每日错题不设年份上限：所有年份的错题都可以进入每日池。
@@ -81,6 +95,10 @@ export function DailyView() {
   const assignedMap = useProgress((s) => s.assignedDaily)
   const processedMap = useProgress((s) => s.processedDaily)
   const dailyDone = useProgress((s) => s.dailyDone)
+  const appScores = useProgress((s) => s.appScores)
+  const recordApplicationScore = useProgress((s) => s.recordApplicationScore)
+  const undoApplicationScore = useProgress((s) => s.undoApplicationScore)
+  const pruneAppScoreSnapshots = useProgress((s) => s.pruneAppScoreSnapshots)
   const assignDaily = useProgress((s) => s.assignDaily)
   const replaceDaily = useProgress((s) => s.replaceDaily)
   const clearToday = useProgress((s) => s.clearToday)
@@ -112,6 +130,78 @@ export function DailyView() {
       /* 写不进去也不影响本次会话 */
     }
   }, [])
+
+  /** 大题子页：当日批次 / 复盘。复盘页不读 assignedDaily，只按错题本的顺序遍历当前大题池。 */
+  const [appTab, setAppTab] = React.useState<AppTab>('batch')
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(APP_TAB_KEY)
+      if (saved === 'batch' || saved === 'review') setAppTab(saved)
+    } catch {
+      /* 隐私模式读不到就保持当日批次 */
+    }
+  }, [])
+  const switchAppTab = React.useCallback((next: AppTab) => {
+    setAppTab(next)
+    try {
+      window.localStorage.setItem(APP_TAB_KEY, next)
+    } catch {
+      /* 同上 */
+    }
+  }, [])
+
+  /** 复盘顺序：默认按年份 26→09；用户切到「错题本」后记住，刷新不丢。 */
+  const [appOrder, setAppOrder] = React.useState<AppOrder>('year')
+  const [orderReady, setOrderReady] = React.useState(false)
+  const switchAppOrder = React.useCallback((next: AppOrder) => {
+    setAppOrder(next)
+    try {
+      window.localStorage.setItem(APP_ORDER_KEY, next)
+    } catch {
+      /* 忽略 */
+    }
+  }, [])
+
+  /** 复盘页码：两种顺序各自记住自己的页码，初始化就读本地存储，越界在下面按池子大小 clamp。 */
+  const [reviewPage, setReviewPage] = React.useState(1)
+  const [yearPage, setYearPage] = React.useState(1)
+  const [reviewPageReady, setReviewPageReady] = React.useState(false)
+  React.useEffect(() => {
+    try {
+      const savedOrder = window.localStorage.getItem(APP_ORDER_KEY)
+      if (savedOrder === 'book' || savedOrder === 'year') setAppOrder(savedOrder)
+      const n = Number(window.localStorage.getItem(APP_PAGE_KEY))
+      if (Number.isInteger(n) && n > 0) setReviewPage(n)
+      const y = Number(window.localStorage.getItem(APP_YEAR_PAGE_KEY))
+      if (Number.isInteger(y) && y > 0) setYearPage(y)
+    } catch {
+      /* 隐私模式保持默认年份顺序 */
+    } finally {
+      setOrderReady(true)
+      setReviewPageReady(true)
+    }
+  }, [])
+  React.useEffect(() => {
+    if (!reviewPageReady) return
+    try {
+      window.localStorage.setItem(APP_PAGE_KEY, String(reviewPage))
+    } catch {
+      /* 忽略 */
+    }
+  }, [reviewPage, reviewPageReady])
+  React.useEffect(() => {
+    if (!reviewPageReady) return
+    try {
+      window.localStorage.setItem(APP_YEAR_PAGE_KEY, String(yearPage))
+    } catch {
+      /* 忽略 */
+    }
+  }, [yearPage, reviewPageReady])
+
+  /** 复盘快照的 60 秒清理：刷新/挂载时扫一次，避免 prev 长期占空间 */
+  React.useEffect(() => {
+    pruneAppScoreSnapshots()
+  }, [pruneAppScoreSnapshots])
   /** 每日错题的题型口径：单选和综合应用题都收；缺题、非法题型一律排除。 */
   const isDailyEligible = React.useCallback((qid: string) => {
     const q = getQuestion(qid)
@@ -162,6 +252,8 @@ export function DailyView() {
   const modeTarget = mode === 'single' ? DAILY_SINGLE_TARGET : DAILY_APP_TARGET
   const modeLabel = mode === 'single' ? '单选' : '大题'
   const modeQuestionLabel = mode === 'single' ? '单选题' : '大题'
+  /** 当前是否处于「大题 · 复盘」子页：批次按钮/进度卡/其他错题都要让位 */
+  const reviewingApps = mode === 'application' && appTab === 'review'
 
   /** 本页所有抽题、展示与统计共用的排除集：缺题、非法题型及受限年份都在此拦截。 */
   const dailyExcluded = React.useMemo(() => {
@@ -171,6 +263,43 @@ export function DailyView() {
     }
     return blocked
   }, [sched, isDailyEligible])
+
+  /**
+   * 大题复盘的题池：当前所有 active、错次>0 的综合应用题。
+   * 两种顺序共用同一批 qid：错题本顺序按题目册，年份顺序按 2026→2009、同年题号升序。
+   */
+  const bookReviewPool = React.useMemo(() => collectAppReviewPool(sched, getQuestion), [sched])
+  const yearReviewPool = React.useMemo(
+    () => orderAppReviewByYear(bookReviewPool, getQuestion),
+    [bookReviewPool],
+  )
+  const activeOrder: AppOrder = orderReady ? appOrder : 'year'
+  const reviewPool = activeOrder === 'year' ? yearReviewPool : bookReviewPool
+  const bookPageCount = Math.max(1, Math.ceil(bookReviewPool.length / APP_REVIEW_PAGE_SIZE))
+  const yearPageCount = Math.max(1, Math.ceil(yearReviewPool.length / APP_REVIEW_PAGE_SIZE))
+  const reviewPageCount = activeOrder === 'year' ? yearPageCount : bookPageCount
+  // 先 clamp 再渲染：页码存在 localStorage，池子缩小后不能停在空白页
+  const activePage = activeOrder === 'year' ? yearPage : reviewPage
+  const safeReviewPage = Math.min(Math.max(1, activePage), reviewPageCount)
+  const reviewPageQids = reviewPool.slice(
+    (safeReviewPage - 1) * APP_REVIEW_PAGE_SIZE,
+    safeReviewPage * APP_REVIEW_PAGE_SIZE,
+  )
+  const setActivePage = (updater: (p: number) => number) => {
+    if (activeOrder === 'year') setYearPage(updater)
+    else setReviewPage(updater)
+  }
+  const todayScores = appScores[today] ?? {}
+  const reviewDoneToday = Object.keys(todayScores).length
+  const reviewPageDone = reviewPageQids.filter((qid) => todayScores[qid]).length
+  React.useEffect(() => {
+    if (!reviewPageReady) return
+    if (activeOrder === 'year') {
+      if (yearPage !== safeReviewPage) setYearPage(safeReviewPage)
+    } else if (reviewPage !== safeReviewPage) {
+      setReviewPage(safeReviewPage)
+    }
+  }, [activeOrder, reviewPage, yearPage, safeReviewPage, reviewPageReady])
 
   /** 两个选池互斥：单选池排除所有大题，大题池排除所有单选，杜绝跨题型挤占配额。 */
   const singleExcluded = React.useMemo(() => {
@@ -652,12 +781,18 @@ export function DailyView() {
                 当前是
                 {mode === 'single'
                   ? `单选模式：每天 ${DAILY_SINGLE_TARGET} 道单选`
-                  : `大题模式：每天 ${DAILY_APP_TARGET} 道综合应用题`}
+                  : appTab === 'review'
+                    ? `大题模式 · 复盘子模式：${activeOrder === 'year' ? '按年份 2026→2009' : '按错题本顺序'}，每页 5 道`
+                    : `大题模式：每天 ${DAILY_APP_TARGET} 道综合应用题`}
                 。
               </b>
               {mode === 'single'
                 ? '到期优先、逾期越久越靠前；做完自动回写曲线。'
-                : '每道 15–25 分钟；先自评「做对/做错」；点「查看参考答案」按看答案处理，不推进。'}
+                : appTab === 'review'
+                  ? activeOrder === 'year'
+                    ? '题目按年份从 2026 到 2009 倒序，同年按题号 41→47 升序；题下填分，按得分率折算曲线。'
+                    : '题目顺序与《408 大题错题本》一致（科目→章节→考点，代码题置末）；题下填分，按得分率折算曲线。'
+                  : '每道 15–25 分钟；先自评「做对/做错」；点「查看参考答案」按看答案处理，不推进。'}
             </p>
             <div className="mt-3 inline-flex rounded-lg border bg-muted/40 p-1" aria-label="每日错题模式">
               <button
@@ -689,8 +824,45 @@ export function DailyView() {
                 <span className="ml-1.5 font-mono text-[10px] opacity-60">{DAILY_APP_TARGET} 道</span>
               </button>
             </div>
+            {mode === 'application' && (
+              <div
+                className="mt-2 flex w-fit items-center gap-1 rounded-lg border border-dashed bg-background/60 p-1"
+                aria-label="大题子模式"
+              >
+                <button
+                  type="button"
+                  aria-pressed={appTab === 'batch'}
+                  onClick={() => switchAppTab('batch')}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    appTab === 'batch'
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  当日批次
+                  <span className="ml-1 font-mono text-[10px] opacity-70">{DAILY_APP_TARGET} 道</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={appTab === 'review'}
+                  onClick={() => switchAppTab('review')}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    appTab === 'review'
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  复盘 · 错题本/年份
+                  <span className="ml-1 font-mono text-[10px] opacity-70">每页 {APP_REVIEW_PAGE_SIZE} 道</span>
+                </button>
+              </div>
+            )}
             <p className="mt-1 font-mono text-[10px] text-muted-foreground/70">
-              两个模式独立进度；切模式不会自动加题，缺题时点「再开一组」。
+              {reviewingApps
+                ? `复盘按当前错题池逐题过（${activeOrder === 'year' ? '年份 2026→2009' : '错题本顺序'}）；评分计入今日大题进度，当天不设上限。`
+                : '两个模式独立进度；切模式不会自动加题，缺题时点「再开一组」。'}
             </p>
             {importMsg && <p className="mt-2 font-mono text-xs text-primary">{importMsg}</p>}
           </div>
@@ -706,20 +878,23 @@ export function DailyView() {
                 导入已有错题（{importable} 道）
               </Button>
             )}
-            <Button
-              variant="outline"
-              className="gap-2 font-mono text-xs"
-              onClick={startMore}
-              disabled={startingMore || !modeReady}
-              title={modeEmpty ? `开始当前模式的 ${modeTarget} 道${modeLabel}` : `追加 ${modeTarget} 道${modeLabel}`}
-            >
-              <Plus className="h-4 w-4" />
-              {startingMore
-                ? '抽取中…'
-                : modeEmpty
-                  ? `开始 ${modeTarget} 道${modeLabel}`
-                  : `再开一组（${modeTarget} ${modeLabel}）`}
-            </Button>
+            {!reviewingApps && (
+              <Button
+                variant="outline"
+                className="gap-2 font-mono text-xs"
+                onClick={startMore}
+                disabled={startingMore || !modeReady}
+                title={modeEmpty ? `开始当前模式的 ${modeTarget} 道${modeLabel}` : `追加 ${modeTarget} 道${modeLabel}`}
+              >
+                <Plus className="h-4 w-4" />
+                {startingMore
+                  ? '抽取中…'
+                  : modeEmpty
+                    ? `开始 ${modeTarget} 道${modeLabel}`
+                    : `再开一组（${modeTarget} ${modeLabel}）`}
+              </Button>
+            )}
+            {!reviewingApps && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button
@@ -745,11 +920,12 @@ export function DailyView() {
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
+            )}
           </div>
         </div>
 
         {/* 本批进度：做题时一眼看到还剩几道 */}
-        {list.length > 0 && (
+        {!reviewingApps && list.length > 0 && (
           <div className="rounded-lg border bg-card/90 p-3">
             <div className="flex items-center justify-between gap-3 font-mono text-xs">
               <span className="text-muted-foreground">
@@ -757,6 +933,9 @@ export function DailyView() {
                 <span className="ml-2 opacity-80">
                   {mode === 'single' ? `单选 ${singleDone}/${singleList.length}` : `大题 ${appDone}/${appList.length}`}
                 </span>
+                {mode === 'application' && reviewDoneToday > 0 && (
+                  <span className="ml-2 opacity-80">＋复盘 {reviewDoneToday} 道</span>
+                )}
                 {peekCount > 0 && <span className="ml-1 opacity-70">（含看答案 {peekCount}）</span>}
               </span>
               <span className="text-muted-foreground">
@@ -781,6 +960,55 @@ export function DailyView() {
                 </p>
               </details>
             </div>
+          </div>
+        )}
+
+        {/* 复盘进度：整池分母 + 本页进度，和当日批次分开口径 */}
+        {reviewingApps && (
+          <div className="rounded-lg border bg-card/90 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs">
+              <span className="text-muted-foreground">
+                今日复盘 <b className="tabular-nums text-foreground">{reviewDoneToday}</b> 道
+                <span className="ml-2 opacity-80">题库 {reviewPool.length} 道</span>
+                <span className="ml-2 opacity-80">
+                  本页 {reviewPageDone}/{reviewPageQids.length || APP_REVIEW_PAGE_SIZE}
+                </span>
+              </span>
+              <span className="text-muted-foreground">
+                第 {safeReviewPage}/{reviewPageCount} 页 · 每页 {APP_REVIEW_PAGE_SIZE} 道
+              </span>
+            </div>
+            <Progress
+              value={reviewPool.length ? (reviewDoneToday / reviewPool.length) * 100 : 0}
+              className="mt-2 h-1.5"
+            />
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+              <span className="text-muted-foreground/70">顺序</span>
+              <Button
+                size="sm"
+                variant={activeOrder === 'book' ? 'default' : 'outline'}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => switchAppOrder('book')}
+              >
+                错题本
+              </Button>
+              <Button
+                size="sm"
+                variant={activeOrder === 'year' ? 'default' : 'outline'}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => switchAppOrder('year')}
+              >
+                年份 2026→2009
+              </Button>
+              <span className="ml-1 text-muted-foreground/60">
+                {activeOrder === 'year' ? '同年题号 41→47' : '科目→章节→考点'}
+              </span>
+            </div>
+            <p className="mt-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+              得分率四档：≥90% 一眼就会 · 60–89% 想了一会儿 · 40–59% 看解析才懂 · &lt;40% 又错。复盘评分计入今日大题进度，
+              <b className="text-foreground">当天不设上限</b>；提交后 30 秒内可撤销。
+              「想了一会儿」按得分率折算间隔：60% 推 0.6 倍、89% 推 0.9 倍（最少 2 天）。
+            </p>
           </div>
         )}
 
@@ -857,7 +1085,85 @@ export function DailyView() {
       </header>
 
       {/* ------------------------------ 列表 ------------------------------ */}
-      {list.length === 0 ? (
+      {reviewingApps ? (
+        <section className="flex flex-col gap-3">
+          {reviewPool.length === 0 ? (
+            <Card className="flex flex-col items-center gap-3 py-12 text-center">
+              <Check className="h-8 w-8 text-emerald-500" />
+              <p className="text-lg font-semibold">大题错题池已经空了</p>
+              <p className="max-w-md text-sm text-muted-foreground">
+                没有 active、错次大于 0 的综合应用题可复盘。等到期题或新错题进池后再来。
+              </p>
+            </Card>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                <span>
+                  第 {safeReviewPage}/{reviewPageCount} 页 · 第 {(safeReviewPage - 1) * APP_REVIEW_PAGE_SIZE + 1}–
+                  {Math.min(safeReviewPage * APP_REVIEW_PAGE_SIZE, reviewPool.length)} 道
+                </span>
+                <span className="text-muted-foreground/60">
+                  {activeOrder === 'year'
+                    ? '顺序 = 年份 2026→2009，同年题号 41→47'
+                    : '顺序 = 科目→章节→考点，代码题置末（与题目册一致）'}
+                </span>
+                <div className="ml-auto flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 font-mono text-xs"
+                    disabled={safeReviewPage <= 1}
+                    onClick={() => setActivePage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 font-mono text-xs"
+                    disabled={safeReviewPage >= reviewPageCount}
+                    onClick={() => setActivePage((p) => Math.min(reviewPageCount, p + 1))}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              </div>
+              <div className="flex flex-col gap-3">
+                {reviewPageQids.map((qid, i) => (
+                  <AppReviewCard
+                    key={qid}
+                    qid={qid}
+                    index={(safeReviewPage - 1) * APP_REVIEW_PAGE_SIZE + i + 1}
+                    today={today}
+                    onScore={recordApplicationScore}
+                    onUndo={undoApplicationScore}
+                  />
+                ))}
+              </div>
+              {reviewPageCount > 1 && (
+                <div className="flex flex-wrap items-center justify-center gap-1">
+                  {Array.from({ length: reviewPageCount }, (_, i) => i + 1).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setActivePage(() => n)}
+                      className={cn(
+                        'h-7 min-w-7 rounded-md border px-1.5 font-mono text-[11px] transition-colors',
+                        n === safeReviewPage
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground',
+                      )}
+                      aria-current={n === safeReviewPage ? 'page' : undefined}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      ) : list.length === 0 ? (
         <Card className="flex flex-col items-center gap-3 py-12 text-center">
           <Check className="h-8 w-8 text-emerald-500" />
           <p className="text-lg font-semibold">
@@ -924,7 +1230,7 @@ export function DailyView() {
         </div>
       )}
 
-      {otherPool.length > 0 && (
+      {!reviewingApps && otherPool.length > 0 && (
         <section className="flex flex-col gap-2">
           <button
             type="button"
@@ -1048,6 +1354,8 @@ function DailyItem({
   const skipReview = useProgress((s) => s.skipReview)
   const masterQuestion = useProgress((s) => s.masterQuestion)
   const dailyGrade = useProgress((s) => s.dailyDone[today]?.[qid])
+  /** 今天在复盘子模式里给这道题打的分：批次卡上要回显，否则只显示「今日已处理」 */
+  const appScore = useProgress((s) => s.appScores[today]?.[qid])
 
   const [open, setOpen] = React.useState(false)
   const [attempt, setAttempt] = React.useState(0)
@@ -1105,6 +1413,11 @@ function DailyItem({
           <TopicBadge topic={q.topic} />
           <span className="flex items-center gap-2 font-mono text-[11px]">
             <DailyGradeBadge grade={grade} processed={processed} />
+            {appScore && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1.5 py-0.5 font-semibold text-primary">
+                复盘 {appScore.score === null ? '未答' : `${appScore.score}/${appScore.max}`}
+              </span>
+            )}
           </span>
           <span className="font-mono text-[11px] text-muted-foreground/70">{stageLabel(rec.stage)}</span>
           <span className="font-mono text-[11px] text-rose-600 dark:text-rose-400">
@@ -1219,6 +1532,16 @@ function DailyItem({
             <span className="ml-1 opacity-70">· 只验证，不改变今天的判定</span>
           </p>
         )}
+
+      {appScore && !dailyGrade && (
+        <p className="mt-2 font-mono text-xs text-muted-foreground">
+          今日已在复盘里评分：
+          <b className="text-foreground">
+            {appScore.score === null ? '未作答' : `${appScore.score}/${appScore.max}`}
+          </b>
+          （{gradeLabel(appScore.grade)}）· 批次进度按「已处理」计，不再重复判定
+        </p>
+      )}
 
       {/* 阶段点 + 阶段文案 */}
       <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -1355,5 +1678,220 @@ function DailyGradeBadge({ grade, processed }: { grade?: string; processed: bool
   if (grade === 'peek') return <span className="text-muted-foreground">已看答案</span>
   if (processed) return <span className="text-muted-foreground">今日已处理</span>
   return null
+}
+
+/* ------------------------------ 大题复盘卡 ------------------------------ */
+
+/** 得分率阈值（按 0.5 分步长向上取整），UI 直接写「≥X 分」而不是百分比，避免边界感 */
+function scoreThreshold(max: number, ratio: number): number {
+  return Math.ceil(max * ratio * 2) / 2
+}
+
+/** store 拒绝原因 → 页面文案；任何拒绝都要说清楚，不能静默 */
+function appScoreReason(reason?: string): string {
+  if (reason === 'exists') return '本题今天已经评过分了，刷新后仍会保留。'
+  if (reason === 'processed') return '这道题今天已通过当日批次或拼卷推进过曲线，不能重复评分。'
+  if (reason === 'missing') return '题库里找不到这道题，或它已经不在错题池。'
+  if (reason === 'missing-score') return '题库没有这道题的满分，无法按得分率折算。'
+  if (reason === 'expired') return '已超过 30 秒撤销窗口，不能再撤回。'
+  if (reason === 'changed') return '本题曲线刚被其他操作更新，撤销会覆盖更新，已拒绝。'
+  if (reason === 'changed-record') return '这道题刚在别处又作答了一次，撤销会抹掉那次记录，已拒绝。'
+  if (reason === 'none') return '没有可撤销的评分。'
+  return '操作未完成，请刷新后重试。'
+}
+
+function AppReviewCard({
+  qid,
+  index,
+  today,
+  onScore,
+  onUndo,
+}: {
+  qid: string
+  index: number
+  today: string
+  onScore: (qid: string, score: number) => { ok: boolean; reason?: string; grade?: ReviewGrade }
+  onUndo: (qid: string) => { ok: boolean; reason?: string }
+}) {
+  const q = getQuestion(qid)
+  const rec = useProgress((s) => s.sched[qid])
+  const entry = useProgress((s) => s.appScores[today]?.[qid])
+  /** 今天已被别的入口处理（批次自评/拼卷/没做）：复盘不再重复推曲线，直接锁定 */
+  const handledToday = useProgress(
+    (s) => (s.processedDaily[today] ?? []).includes(qid) || s.dailyDone[today]?.[qid] !== undefined,
+  )
+  const [raw, setRaw] = React.useState('')
+  const [msg, setMsg] = React.useState('')
+  const [left, setLeft] = React.useState(0)
+
+  React.useEffect(() => {
+    setRaw('')
+    setMsg('')
+  }, [qid])
+
+  // 30 秒撤销倒计时：entry.prev 被 prune 清掉后自然归零
+  React.useEffect(() => {
+    if (!entry?.prev) {
+      setLeft(0)
+      return
+    }
+    const tick = () =>
+      setLeft(Math.max(0, Math.ceil((entry.ts + APP_SCORE_UNDO_MS - Date.now()) / 1000)))
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [entry?.ts, entry?.prev])
+
+  if (!q || !rec) return null
+  const max = typeof q.score === 'number' && q.score > 0 ? q.score : 0
+  const parsed = raw.trim() === '' ? NaN : Number(raw)
+  const valid = Number.isFinite(parsed) && parsed >= 0 && parsed <= max
+  // 与 store 的写入口径一致：先按 0.5 分取整，再判档与折算间隔，避免边界分预览不一致
+  const normalized = valid ? Math.min(max, Math.max(0, Math.round(parsed * 2) / 2)) : NaN
+  const previewGrade = valid && max > 0 ? gradeForScore(normalized, max) : undefined
+  const previewGap = previewGrade ? nextGap(rec, previewGrade, max > 0 ? normalized / max : undefined) : null
+  const due = dueDateOf(rec, today)
+  const overdue = (toDay(today) ?? 0) - (toDay(due) ?? 0)
+  const gotMin = scoreThreshold(max, 0.9)
+  const slowMin = scoreThreshold(max, 0.6)
+  const peekMin = scoreThreshold(max, 0.4)
+
+  const submit = () => {
+    if (!valid) {
+      setMsg(`请输入 0–${max} 之间的分数（0.5 分一档）`)
+      return
+    }
+    const r = onScore(qid, parsed)
+    if (!r.ok) {
+      setMsg(appScoreReason(r.reason))
+      return
+    }
+    // 提交成功就清空输入：撤销后回到空白分数框，避免旧分数被当成预填值
+    setRaw('')
+    setMsg('')
+  }
+
+  // 打分面板：未评分时是「本题得分」，看完解析后是「补填本次得分」，两处共用同一套输入与预览
+  const scoreBox = (
+    <div className="mt-3 rounded-lg border bg-muted/30 px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium">{entry ? '补填本次得分' : '本题得分'}</span>
+        <Input
+          type="number"
+          min={0}
+          max={max}
+          step={0.5}
+          value={raw}
+          onChange={(e) => {
+            setRaw(e.target.value)
+            setMsg('')
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') submit()
+          }}
+          placeholder="0"
+          className="h-8 w-20 font-mono text-sm"
+        />
+        <span className="font-mono text-xs text-muted-foreground">/ {max} 分</span>
+        <Button size="sm" className="h-8 font-mono text-xs" onClick={submit} disabled={!valid}>
+          {entry ? '补填评分' : '提交评分'}
+        </Button>
+        {previewGrade && (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            → {gradeLabel(previewGrade)} · {previewGap === null ? '答对即归档' : `下次 +${previewGap} 天`}
+          </span>
+        )}
+      </div>
+      <p className="mt-1.5 font-mono text-[11px] leading-relaxed text-muted-foreground">
+        ≥{gotMin} 分 一眼就会 · {slowMin}–{gotMin - 0.5} 分 想了一会儿 · {peekMin}–{slowMin - 0.5} 分
+        看解析才懂 · &lt;{peekMin} 分 又错。
+        <span className="ml-1 opacity-70">看解析档不累计错次，只把题拉回明天。</span>
+      </p>
+      {msg && <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{msg}</p>}
+    </div>
+  )
+
+  return (
+    <Card id={`app-review-${qid}`} className="scroll-mt-24 bg-card/90 px-4 py-3">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="font-mono text-[11px] text-muted-foreground/60">
+          {String(index).padStart(2, '0')}
+        </span>
+        <span className="font-mono text-xs text-muted-foreground/70">{q.id}</span>
+        <SubjectBadge subject={q.subject} />
+        <TypeBadge type="application" />
+        <TopicBadge topic={q.topic} />
+        <span className="font-mono text-[11px] text-muted-foreground">满分 {max}</span>
+        <span className="font-mono text-[11px] text-rose-600 dark:text-rose-400">
+          错 {rec.wrongCount} 次
+        </span>
+        <span className="ml-auto font-mono text-[11px] text-muted-foreground/70">
+          {overdue > 0 ? `逾期 ${overdue} 天` : due === today ? '今天到期' : `下次 ${due.slice(5)}`}
+        </span>
+      </header>
+
+      <div className="mt-3">
+        <QuestionBody
+          key={`${qid}-${entry ? 'scored' : 'todo'}`}
+          q={q}
+          // 没评分前藏答案；评分后切 review 直接展开参考答案，方便当场核对
+          mode={entry ? 'review' : 'practice'}
+          hideSelfEval
+          // 大题不再走「看解析＝当场放弃并推曲线」：解析只在本地展开，曲线等真的填了分再走
+        />
+      </div>
+
+      {entry && entry.score !== null ? (
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 font-mono text-xs">
+          <span className="font-semibold text-foreground">
+            已评 {entry.score}/{entry.max}
+            <span className="ml-1 font-normal text-muted-foreground">（{gradeLabel(entry.grade)}）</span>
+          </span>
+          <span className="text-muted-foreground">
+            曲线 {stageLabel(rec.stage)} · 下次 {due === today ? '今天' : due.slice(5)}
+          </span>
+          {entry.prev && left > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto h-7 gap-1 font-mono text-xs"
+              onClick={() => {
+                const r = onUndo(qid)
+                setRaw('')
+                setMsg(r.ok ? '' : appScoreReason(r.reason))
+              }}
+            >
+              撤销（{left}s）
+            </Button>
+          ) : (
+            <span className="ml-auto text-[11px] text-muted-foreground/60">
+              {entry.prev ? '撤销窗口已过' : '已锁定'}
+            </span>
+          )}
+          {msg && <p className="w-full text-[11px] text-rose-600 dark:text-rose-400">{msg}</p>}
+        </div>
+      ) : entry ? (
+        <>
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-amber-500/35 bg-amber-500/5 px-3 py-2.5 font-mono text-xs">
+            <span className="font-semibold text-foreground">已看解析（未填分）</span>
+            <span className="text-muted-foreground">
+              曲线 {stageLabel(rec.stage)} · 下次 {due === today ? '今天' : due.slice(5)}
+            </span>
+            <span className="ml-auto text-[11px] text-muted-foreground/60">
+              {entry.prev && left > 0 ? '补分会按实际得分重算曲线' : '补分只记分数，曲线保持看解析档'}
+            </span>
+          </div>
+          {scoreBox}
+        </>
+      ) : handledToday ? (
+        <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 font-mono text-[11px] text-amber-700 dark:text-amber-300">
+          今天已在当日批次 / 拼卷 / 「没做」里处理过这道题（{stageLabel(rec.stage)} · 下次 {due.slice(5)}）。
+          同一题一天只推一次曲线，明天到期后再复盘。
+        </div>
+      ) : (
+        scoreBox
+      )}
+    </Card>
+  )
 }
 

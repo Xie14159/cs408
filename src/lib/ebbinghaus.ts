@@ -435,7 +435,20 @@ export function importSched(
 
 /** 「想了一会儿」的间隔折扣：阶段照推，但只拿 70% 的间隔（最少 2 天） */
 const SLOW_GAP_FACTOR = 0.7
+/** 复盘按得分率细分时，折扣系数的取值范围（60% 得分 → 0.6 倍，89% → 0.9 倍） */
+const SLOW_GAP_FACTOR_MIN = 0.6
+const SLOW_GAP_FACTOR_MAX = 0.9
 const SLOW_GAP_MIN = 2
+
+/**
+ * 「想了一会儿」的折扣系数：
+ * - 有精确得分率（复盘评分）→ 直接用得分率，落在 0.6–0.9；60 分推 0.6 倍、89 分推 0.9 倍
+ * - 没有得分率（批次自评等旧入口）→ 沿用 0.7，保持原行为
+ */
+function slowFactor(ratio?: number): number {
+  if (ratio === undefined || !Number.isFinite(ratio)) return SLOW_GAP_FACTOR
+  return Math.min(SLOW_GAP_FACTOR_MAX, Math.max(SLOW_GAP_FACTOR_MIN, ratio))
+}
 
 function gapForStage(stage: number): number {
   return EBBINGHAUS_INTERVALS[stage] ?? 30
@@ -453,7 +466,36 @@ function gapForStage(stage: number): number {
  */
 export type ReviewGrade = 'got' | 'slow' | 'peek' | 'wrong'
 
-export function applyReview(rec: WrongSched, grade: ReviewGrade, today: string): WrongSched {
+/**
+ * 大题复盘评分 → 记忆曲线档位（用户定稿口径，不要再改阈值）。
+ *
+ * 按得分率分四档：≥90% 一眼就会；60–89% 想了一会儿；40–59% 看解析才懂；
+ * <40% 又错。40–59% 走 peek 分支，**不累计 wrongCount**，这是产品决策：
+ * 它表达「这题还没掌握、明天再来」，而不是「又错一次」。
+ */
+export function gradeForScore(score: number, max: number): ReviewGrade {
+  const ratio = max > 0 ? score / max : 0
+  if (ratio >= 0.9) return 'got'
+  if (ratio >= 0.6) return 'slow'
+  if (ratio >= 0.4) return 'peek'
+  return 'wrong'
+}
+
+/** 档位文案（复盘评分面板与卡片回显共用） */
+export function gradeLabel(grade: ReviewGrade): string {
+  if (grade === 'got') return '一眼就会'
+  if (grade === 'slow') return '想了一会儿'
+  if (grade === 'peek') return '看解析才懂'
+  return '又错'
+}
+
+export function applyReview(
+  rec: WrongSched,
+  grade: ReviewGrade,
+  today: string,
+  /** 得分率（0–1），仅 slow 档使用：越接近 90% 推得越远 */
+  ratio?: number,
+): WrongSched {
   const t = toDay(today) ?? 0
 
   // 看了解析才懂：不动阶段、不加错次、不动连击，明天再来一次
@@ -467,7 +509,8 @@ export function applyReview(rec: WrongSched, grade: ReviewGrade, today: string):
     // 「想了会儿」阶段照推，但不算连击——它说明还没真熟，不该用来凑归档条件
     const gotStreak = grade === 'got' ? (rec.gotStreak ?? 0) + 1 : (rec.gotStreak ?? 0)
     const nextStage = rec.stage + 1
-    if (nextStage >= ARCHIVE_STAGE && gotStreak >= ARCHIVE_GOT_STREAK) {
+    // 只有「一眼就会」才算答对，慢档不参与归档判定
+    if (grade === 'got' && nextStage >= ARCHIVE_STAGE && gotStreak >= ARCHIVE_GOT_STREAK) {
       return {
         ...rec,
         stage: ARCHIVE_STAGE,
@@ -480,7 +523,7 @@ export function applyReview(rec: WrongSched, grade: ReviewGrade, today: string):
     // 阶段到顶但连击还不够：停在最后一档继续磨，不能再往上推
     const stage = Math.min(nextStage, ARCHIVE_STAGE - 1)
     const base = gapForStage(stage)
-    const gap = grade === 'slow' ? Math.max(SLOW_GAP_MIN, Math.round(base * SLOW_GAP_FACTOR)) : base
+    const gap = grade === 'slow' ? Math.max(SLOW_GAP_MIN, Math.round(base * slowFactor(ratio))) : base
     return {
       ...rec,
       stage,
@@ -527,14 +570,16 @@ export function applyPostpone(rec: WrongSched, today: string, days = 1): WrongSc
 /* ------------------------------ 展示辅助 ------------------------------ */
 
 /** 按档位算「下一次复习推到几天后」；归档返回 null */
-export function nextGap(rec: WrongSched, grade: ReviewGrade): number | null {
+export function nextGap(rec: WrongSched, grade: ReviewGrade, ratio?: number): number | null {
+  // 已归档的题不因「看解析」重新入池，预览与 applyReview 保持一致
+  if (grade === 'peek' && !rec.active) return null
   if (grade === 'peek' || grade === 'wrong') return 1
   const gotStreak = grade === 'got' ? (rec.gotStreak ?? 0) + 1 : (rec.gotStreak ?? 0)
   const nextStage = rec.stage + 1
-  if (nextStage >= ARCHIVE_STAGE && gotStreak >= ARCHIVE_GOT_STREAK) return null
+  if (grade === 'got' && nextStage >= ARCHIVE_STAGE && gotStreak >= ARCHIVE_GOT_STREAK) return null
   const stage = Math.min(nextStage, ARCHIVE_STAGE - 1)
   const base = gapForStage(stage)
-  return grade === 'slow' ? Math.max(SLOW_GAP_MIN, Math.round(base * SLOW_GAP_FACTOR)) : base
+  return grade === 'slow' ? Math.max(SLOW_GAP_MIN, Math.round(base * slowFactor(ratio))) : base
 }
 
 /** 兼容旧调用：等价于 nextGap(rec, 'got') */

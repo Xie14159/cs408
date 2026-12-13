@@ -33,6 +33,11 @@ interface QuestionBodyProps {
   onReveal?: () => void
   /** 锁定综合题自评：已按 peek 处理时不再让用户补一个「做对」把本次洗成 got */
   selfEvalLocked?: boolean
+  /**
+   * 隐藏综合题的「做对/做错/已掌握」自评区。
+   * 大题复盘子模式用分数框接管判分，自评按钮必须让位，否则同一题会被推两次曲线。
+   */
+  hideSelfEval?: boolean
 }
 
 const LETTER_CLASS = 'flex h-7 w-7 shrink-0 items-center justify-center rounded-md border font-mono text-sm font-semibold'
@@ -47,6 +52,7 @@ export function QuestionBody({
   onMastered,
   onReveal,
   selfEvalLocked = false,
+  hideSelfEval = false,
 }: QuestionBodyProps) {
   const submitAnswer = useProgress((s) => s.submitAnswer)
   const masterQuestion = useProgress((s) => s.masterQuestion)
@@ -218,7 +224,7 @@ export function QuestionBody({
       )}
 
       {/* practice/review模式下：自评按钮常驻，不依赖revealed；做对/做错记这一次，已掌握直接归档 */}
-      {q.type === 'application' && (mode === 'practice' || mode === 'review') && !selfMarked && !selfEvalLocked && (
+      {q.type === 'application' && (mode === 'practice' || mode === 'review') && !hideSelfEval && !selfMarked && !selfEvalLocked && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm text-muted-foreground">自评：</span>
           <Button
@@ -264,12 +270,12 @@ export function QuestionBody({
           </Button>
         </div>
       )}
-      {q.type === 'application' && (mode === 'practice' || mode === 'review') && selfEvalLocked && !selfMarked && (
+      {q.type === 'application' && (mode === 'practice' || mode === 'review') && !hideSelfEval && selfEvalLocked && !selfMarked && (
         <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 font-mono text-xs text-amber-700 dark:text-amber-300">
           已看参考答案，本题按「看了解析」处理：不推进阶段，明天原样再来。本次不再自评。
         </p>
       )}
-      {q.type === 'application' && (mode === 'practice' || mode === 'review') && selfMarked && (
+      {q.type === 'application' && (mode === 'practice' || mode === 'review') && !hideSelfEval && selfMarked && (
         <p className="font-mono text-xs text-muted-foreground">
           已记录：
           {selfMarked === 'correct' && '✓ 做对'}

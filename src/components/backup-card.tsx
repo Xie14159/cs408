@@ -40,6 +40,7 @@ export function autoSnapshot(force = false) {
       exams: st.exams || [],
       processedDaily: st.processedDaily || {},
       assignedDaily: st.assignedDaily || {},
+      appScores: st.appScores || {},
       externalImportedAt: st.externalImportedAt ?? null,
     })
     localStorage.setItem(key, snapshot)
@@ -122,6 +123,7 @@ export function BackupCard() {
               favorites: st.favorites || {},
               exams: st.exams || [],
               processedDaily: st.processedDaily || {},
+              appScores: st.appScores || {},
             })
             result = importJSON(migrated)
           }
