@@ -119,7 +119,7 @@ export function orderAppReview(
   })
 }
 
-/** 当前大题错题池（只认 active、错次>0 的综合应用题），先筛后排 */
+/** 当前大题错题池（未显式停用 active !== false、错次>0 的综合应用题），先筛后排 */
 export function collectAppReviewPool(
   sched: Record<string, { active?: boolean; wrongCount?: number }>,
   get: (qid: string) => Question | undefined,
@@ -136,8 +136,8 @@ export function collectAppReviewPool(
 
 /**
  * 按年份倒序排列：2026 → 2009；同一年内题号升序 41→47。
- * 代码题不特殊置末，就排在该年它本来的题号位置。
  * year 缺失或 <=0 的脏数据统一排到最后，避免混进 2026→2009 的序列。
+ * 代码专项上线后，调用方会先把代码题剔除，再走这个排序。
  */
 export function orderAppReviewByYear(
   qids: readonly string[],
@@ -153,4 +153,60 @@ export function orderAppReviewByYear(
     if (qa.number !== qb.number) return qa.number - qb.number
     return a < b ? -1 : a > b ? 1 : 0
   })
+}
+
+/**
+ * 《408 数据结构 · 12 段暴力解》清单顺序。
+ * 同一段里有两道题的，按清单列出的先后保留（2012→2009、2022→2026、2021→2023）。
+ * 清单题号：1.1 2019-41；1.2 2012-42/2009-42；1.3 2015-41；2.1 2010-42；
+ * 2.2 2011-42；2.3 2018-41；2.4 2013-41；2.5 2016-43；3.1 2014-41；
+ * 3.2 2022-41/2026-41；4.1 2021-41/2023-41；4.2 2024-41。
+ */
+const CODE_REVIEW_ORDER = [
+  'q-2019-41',
+  'q-2012-42',
+  'q-2009-42',
+  'q-2015-41',
+  'q-2010-42',
+  'q-2011-42',
+  'q-2018-41',
+  'q-2013-41',
+  'q-2016-43',
+  'q-2014-41',
+  'q-2022-41',
+  'q-2026-41',
+  'q-2021-41',
+  'q-2023-41',
+  'q-2024-41',
+]
+
+/**
+ * 代码专项排序：先走 12 段清单（只输出当前池里存在的），
+ * 清单外的代码题按年份 2026→2009、同年题号 41→47 兜底，统一放在清单之后。
+ * 传入 qid 必须已经筛成「当前大题错题池里的代码题」。
+ */
+export function orderAppReviewByCode(
+  qids: readonly string[],
+  get: (qid: string) => Question | undefined,
+): string[] {
+  const inPool = new Set(qids)
+  // 双重校验：即使调用方误传非代码 qid，也不会把非代码题塞进代码清单
+  const listed = CODE_REVIEW_ORDER.filter((qid) => {
+    const q = get(qid)
+    return inPool.has(qid) && !!q && isCodeQuestion(q)
+  })
+  const listedSet = new Set(listed)
+  // 未进 listed 的一律走兜底，保证输出仍是传入 qids 的全集（不丢题）
+  const rest = qids.filter((qid) => !listedSet.has(qid))
+  rest.sort((a, b) => {
+    const qa = get(a)
+    const qb = get(b)
+    if (!qa || !qb) return qa ? -1 : qb ? 1 : a < b ? -1 : a > b ? 1 : 0
+    const ya = Number.isFinite(qa.year) && qa.year > 0 ? qa.year : -1
+    const yb = Number.isFinite(qb.year) && qb.year > 0 ? qb.year : -1
+    if (ya !== yb) return yb - ya
+    if (qa.number !== qb.number) return qa.number - qb.number
+    return a < b ? -1 : a > b ? 1 : 0
+  })
+  return [...listed, ...rest]
 }

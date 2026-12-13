@@ -64,7 +64,12 @@ import {
 } from '@/lib/ebbinghaus'
 import { cn } from '@/lib/utils'
 import { CODE_DAILY_CAP, CODE_WEIGHT, isCodeQuestion } from '@/lib/question-meta'
-import { APP_REVIEW_PAGE_SIZE, collectAppReviewPool, orderAppReviewByYear } from '@/lib/app-review-order'
+import {
+  APP_REVIEW_PAGE_SIZE,
+  collectAppReviewPool,
+  orderAppReviewByCode,
+  orderAppReviewByYear,
+} from '@/lib/app-review-order'
 
 /** 每日两池：单选 15 道约 10 分钟；综合应用题单题 15–25 分钟，单独配额 2 道，不挤占单选。 */
 const DAILY_SINGLE_TARGET = 15
@@ -75,12 +80,13 @@ const DAILY_MODE_KEY = '408lab.daily-mode'
 
 /** 大题模式内的两个子页：当日批次 / 复盘 */
 type AppTab = 'batch' | 'review'
-/** 复盘页的两种顺序：错题本顺序 / 年份 2026→2009 */
-type AppOrder = 'book' | 'year'
+/** 复盘页的三种顺序：错题本顺序 / 年份 2026→2009 / 代码专项 */
+type AppOrder = 'book' | 'year' | 'code'
 const APP_TAB_KEY = '408lab.daily-app-tab'
 const APP_ORDER_KEY = '408lab.app-review-order'
 const APP_PAGE_KEY = '408lab.app-review-page'
 const APP_YEAR_PAGE_KEY = '408lab.app-review-year-page'
+const APP_CODE_PAGE_KEY = '408lab.app-review-code-page'
 
 /**
  * 每日错题不设年份上限：所有年份的错题都可以进入每日池。
@@ -150,7 +156,7 @@ export function DailyView() {
     }
   }, [])
 
-  /** 复盘顺序：默认按年份 26→09；用户切到「错题本」后记住，刷新不丢。 */
+  /** 复盘顺序：默认按年份 26→09；用户切到「错题本」或「代码专项」后记住，刷新不丢。 */
   const [appOrder, setAppOrder] = React.useState<AppOrder>('year')
   const [orderReady, setOrderReady] = React.useState(false)
   const switchAppOrder = React.useCallback((next: AppOrder) => {
@@ -162,18 +168,21 @@ export function DailyView() {
     }
   }, [])
 
-  /** 复盘页码：两种顺序各自记住自己的页码，初始化就读本地存储，越界在下面按池子大小 clamp。 */
+  /** 复盘页码：三种顺序各自记住自己的页码，初始化就读本地存储，越界在下面按池子大小 clamp。 */
   const [reviewPage, setReviewPage] = React.useState(1)
   const [yearPage, setYearPage] = React.useState(1)
+  const [codePage, setCodePage] = React.useState(1)
   const [reviewPageReady, setReviewPageReady] = React.useState(false)
   React.useEffect(() => {
     try {
       const savedOrder = window.localStorage.getItem(APP_ORDER_KEY)
-      if (savedOrder === 'book' || savedOrder === 'year') setAppOrder(savedOrder)
+      if (savedOrder === 'book' || savedOrder === 'year' || savedOrder === 'code') setAppOrder(savedOrder)
       const n = Number(window.localStorage.getItem(APP_PAGE_KEY))
       if (Number.isInteger(n) && n > 0) setReviewPage(n)
       const y = Number(window.localStorage.getItem(APP_YEAR_PAGE_KEY))
       if (Number.isInteger(y) && y > 0) setYearPage(y)
+      const c = Number(window.localStorage.getItem(APP_CODE_PAGE_KEY))
+      if (Number.isInteger(c) && c > 0) setCodePage(c)
     } catch {
       /* 隐私模式保持默认年份顺序 */
     } finally {
@@ -197,6 +206,14 @@ export function DailyView() {
       /* 忽略 */
     }
   }, [yearPage, reviewPageReady])
+  React.useEffect(() => {
+    if (!reviewPageReady) return
+    try {
+      window.localStorage.setItem(APP_CODE_PAGE_KEY, String(codePage))
+    } catch {
+      /* 忽略 */
+    }
+  }, [codePage, reviewPageReady])
 
   /** 复盘快照的 60 秒清理：刷新/挂载时扫一次，避免 prev 长期占空间 */
   React.useEffect(() => {
@@ -266,40 +283,58 @@ export function DailyView() {
 
   /**
    * 大题复盘的题池：当前所有 active、错次>0 的综合应用题。
-   * 两种顺序共用同一批 qid：错题本顺序按题目册，年份顺序按 2026→2009、同年题号升序。
+   * 三池互斥：错题本/年份只放非代码题，代码专项只放代码题；三池并集 = 全部大题错题池。
    */
-  const bookReviewPool = React.useMemo(() => collectAppReviewPool(sched, getQuestion), [sched])
+  const allAppReviewPool = React.useMemo(() => collectAppReviewPool(sched, getQuestion), [sched])
+  const codeReviewPool = React.useMemo(
+    () =>
+      orderAppReviewByCode(
+        allAppReviewPool.filter((qid) => isCodeQuestion(getQuestion(qid))),
+        getQuestion,
+      ),
+    [allAppReviewPool],
+  )
+  const bookReviewPool = React.useMemo(
+    () => allAppReviewPool.filter((qid) => !isCodeQuestion(getQuestion(qid))),
+    [allAppReviewPool],
+  )
   const yearReviewPool = React.useMemo(
     () => orderAppReviewByYear(bookReviewPool, getQuestion),
     [bookReviewPool],
   )
   const activeOrder: AppOrder = orderReady ? appOrder : 'year'
-  const reviewPool = activeOrder === 'year' ? yearReviewPool : bookReviewPool
+  const reviewPool =
+    activeOrder === 'code' ? codeReviewPool : activeOrder === 'year' ? yearReviewPool : bookReviewPool
   const bookPageCount = Math.max(1, Math.ceil(bookReviewPool.length / APP_REVIEW_PAGE_SIZE))
   const yearPageCount = Math.max(1, Math.ceil(yearReviewPool.length / APP_REVIEW_PAGE_SIZE))
-  const reviewPageCount = activeOrder === 'year' ? yearPageCount : bookPageCount
-  // 先 clamp 再渲染：页码存在 localStorage，池子缩小后不能停在空白页
-  const activePage = activeOrder === 'year' ? yearPage : reviewPage
+  const codePageCount = Math.max(1, Math.ceil(codeReviewPool.length / APP_REVIEW_PAGE_SIZE))
+  const reviewPageCount =
+    activeOrder === 'code' ? codePageCount : activeOrder === 'year' ? yearPageCount : bookPageCount
+  // 先 clamp 再渲染：三套页码都存在 localStorage，池子缩小后不能停在空白页
+  const activePage = activeOrder === 'code' ? codePage : activeOrder === 'year' ? yearPage : reviewPage
   const safeReviewPage = Math.min(Math.max(1, activePage), reviewPageCount)
   const reviewPageQids = reviewPool.slice(
     (safeReviewPage - 1) * APP_REVIEW_PAGE_SIZE,
     safeReviewPage * APP_REVIEW_PAGE_SIZE,
   )
   const setActivePage = (updater: (p: number) => number) => {
-    if (activeOrder === 'year') setYearPage(updater)
+    if (activeOrder === 'code') setCodePage(updater)
+    else if (activeOrder === 'year') setYearPage(updater)
     else setReviewPage(updater)
   }
   const todayScores = appScores[today] ?? {}
   const reviewDoneToday = Object.keys(todayScores).length
+  const reviewDoneInPool = reviewPool.filter((qid) => todayScores[qid]).length
   const reviewPageDone = reviewPageQids.filter((qid) => todayScores[qid]).length
   React.useEffect(() => {
     if (!reviewPageReady) return
-    if (activeOrder === 'year') {
-      if (yearPage !== safeReviewPage) setYearPage(safeReviewPage)
-    } else if (reviewPage !== safeReviewPage) {
-      setReviewPage(safeReviewPage)
-    }
-  }, [activeOrder, reviewPage, yearPage, safeReviewPage, reviewPageReady])
+    const bp = Math.min(Math.max(1, reviewPage), bookPageCount)
+    const yp = Math.min(Math.max(1, yearPage), yearPageCount)
+    const cp = Math.min(Math.max(1, codePage), codePageCount)
+    if (reviewPage !== bp) setReviewPage(bp)
+    if (yearPage !== yp) setYearPage(yp)
+    if (codePage !== cp) setCodePage(cp)
+  }, [reviewPage, yearPage, codePage, bookPageCount, yearPageCount, codePageCount, reviewPageReady])
 
   /** 两个选池互斥：单选池排除所有大题，大题池排除所有单选，杜绝跨题型挤占配额。 */
   const singleExcluded = React.useMemo(() => {
@@ -782,16 +817,24 @@ export function DailyView() {
                 {mode === 'single'
                   ? `单选模式：每天 ${DAILY_SINGLE_TARGET} 道单选`
                   : appTab === 'review'
-                    ? `大题模式 · 复盘子模式：${activeOrder === 'year' ? '按年份 2026→2009' : '按错题本顺序'}，每页 5 道`
+                    ? `大题模式 · 复盘子模式：${
+                        activeOrder === 'code'
+                          ? '代码专项 · 按12段清单'
+                          : activeOrder === 'year'
+                            ? '按年份 2026→2009'
+                            : '按错题本顺序'
+                      }，每页 5 道`
                     : `大题模式：每天 ${DAILY_APP_TARGET} 道综合应用题`}
                 。
               </b>
               {mode === 'single'
                 ? '到期优先、逾期越久越靠前；做完自动回写曲线。'
                 : appTab === 'review'
-                  ? activeOrder === 'year'
-                    ? '题目按年份从 2026 到 2009 倒序，同年按题号 41→47 升序；题下填分，按得分率折算曲线。'
-                    : '题目顺序与《408 大题错题本》一致（科目→章节→考点，代码题置末）；题下填分，按得分率折算曲线。'
+                  ? activeOrder === 'code'
+                    ? '代码题单独拎出；顺序按《408 数据结构 12 段暴力解》清单，清单外代码题置末；题下填分，按得分率折算曲线。'
+                    : activeOrder === 'year'
+                      ? '题目按年份从 2026 到 2009 倒序，同年按题号 41→47 升序；代码题已移入代码专项；题下填分，按得分率折算曲线。'
+                      : '题目顺序与《408 大题错题本》一致（科目→章节→考点）；代码题已移入代码专项；题下填分，按得分率折算曲线。'
                   : '每道 15–25 分钟；先自评「做对/做错」；点「查看参考答案」按看答案处理，不推进。'}
             </p>
             <div className="mt-3 inline-flex rounded-lg border bg-muted/40 p-1" aria-label="每日错题模式">
@@ -854,14 +897,20 @@ export function DailyView() {
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  复盘 · 错题本/年份
+                  复盘 · 错题本/年份/代码
                   <span className="ml-1 font-mono text-[10px] opacity-70">每页 {APP_REVIEW_PAGE_SIZE} 道</span>
                 </button>
               </div>
             )}
             <p className="mt-1 font-mono text-[10px] text-muted-foreground/70">
               {reviewingApps
-                ? `复盘按当前错题池逐题过（${activeOrder === 'year' ? '年份 2026→2009' : '错题本顺序'}）；评分计入今日大题进度，当天不设上限。`
+                ? `复盘按当前错题池逐题过（${
+                    activeOrder === 'code'
+                      ? '代码专项 · 12段清单'
+                      : activeOrder === 'year'
+                        ? '年份 2026→2009'
+                        : '错题本顺序'
+                  }）；评分计入今日大题进度，当天不设上限。`
                 : '两个模式独立进度；切模式不会自动加题，缺题时点「再开一组」。'}
             </p>
             {importMsg && <p className="mt-2 font-mono text-xs text-primary">{importMsg}</p>}
@@ -969,9 +1018,11 @@ export function DailyView() {
             <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs">
               <span className="text-muted-foreground">
                 今日复盘 <b className="tabular-nums text-foreground">{reviewDoneToday}</b> 道
-                <span className="ml-2 opacity-80">题库 {reviewPool.length} 道</span>
                 <span className="ml-2 opacity-80">
-                  本页 {reviewPageDone}/{reviewPageQids.length || APP_REVIEW_PAGE_SIZE}
+                  本池已评 {reviewDoneInPool}/{reviewPool.length}
+                </span>
+                <span className="ml-2 opacity-80">
+                  本页 {reviewPageDone}/{reviewPageQids.length}
                 </span>
               </span>
               <span className="text-muted-foreground">
@@ -979,7 +1030,7 @@ export function DailyView() {
               </span>
             </div>
             <Progress
-              value={reviewPool.length ? (reviewDoneToday / reviewPool.length) * 100 : 0}
+              value={reviewPool.length ? (reviewDoneInPool / reviewPool.length) * 100 : 0}
               className="mt-2 h-1.5"
             />
             <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
@@ -1000,8 +1051,20 @@ export function DailyView() {
               >
                 年份 2026→2009
               </Button>
+              <Button
+                size="sm"
+                variant={activeOrder === 'code' ? 'default' : 'outline'}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => switchAppOrder('code')}
+              >
+                代码专项
+              </Button>
               <span className="ml-1 text-muted-foreground/60">
-                {activeOrder === 'year' ? '同年题号 41→47' : '科目→章节→考点'}
+                {activeOrder === 'code'
+                  ? '12段清单优先'
+                  : activeOrder === 'year'
+                    ? '同年题号 41→47'
+                    : '科目→章节→考点'}
               </span>
             </div>
             <p className="mt-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
@@ -1090,9 +1153,13 @@ export function DailyView() {
           {reviewPool.length === 0 ? (
             <Card className="flex flex-col items-center gap-3 py-12 text-center">
               <Check className="h-8 w-8 text-emerald-500" />
-              <p className="text-lg font-semibold">大题错题池已经空了</p>
+              <p className="text-lg font-semibold">
+                {activeOrder === 'code' ? '当前错题池暂无代码题' : '大题错题池已经空了'}
+              </p>
               <p className="max-w-md text-sm text-muted-foreground">
-                没有 active、错次大于 0 的综合应用题可复盘。等到期题或新错题进池后再来。
+                {activeOrder === 'code'
+                  ? '代码题都来自当前 active、错次大于 0 的大题错题；等新代码错题进池后再来。'
+                  : '没有 active、错次大于 0 的综合应用题可复盘。等到期题或新错题进池后再来。'}
               </p>
             </Card>
           ) : (
@@ -1103,9 +1170,11 @@ export function DailyView() {
                   {Math.min(safeReviewPage * APP_REVIEW_PAGE_SIZE, reviewPool.length)} 道
                 </span>
                 <span className="text-muted-foreground/60">
-                  {activeOrder === 'year'
-                    ? '顺序 = 年份 2026→2009，同年题号 41→47'
-                    : '顺序 = 科目→章节→考点，代码题置末（与题目册一致）'}
+                  {activeOrder === 'code'
+                    ? '顺序 = 12段暴力解清单，清单外代码题置末'
+                    : activeOrder === 'year'
+                      ? '顺序 = 年份 2026→2009，同年题号 41→47'
+                      : '顺序 = 科目→章节→考点（代码题已移入代码专项）'}
                 </span>
                 <div className="ml-auto flex items-center gap-1">
                   <Button
