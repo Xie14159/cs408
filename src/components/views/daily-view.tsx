@@ -303,11 +303,43 @@ export function DailyView() {
     [bookReviewPool],
   )
   const activeOrder: AppOrder = orderReady ? appOrder : 'year'
-  const reviewPool =
-    activeOrder === 'code' ? codeReviewPool : activeOrder === 'year' ? yearReviewPool : bookReviewPool
-  const bookPageCount = Math.max(1, Math.ceil(bookReviewPool.length / APP_REVIEW_PAGE_SIZE))
-  const yearPageCount = Math.max(1, Math.ceil(yearReviewPool.length / APP_REVIEW_PAGE_SIZE))
-  const codePageCount = Math.max(1, Math.ceil(codeReviewPool.length / APP_REVIEW_PAGE_SIZE))
+  const todayScores = appScores[today] ?? {}
+  /**
+   * 三套顺序都按同一天到期口径分区：主列表只放今天到期/逾期，未到期进默认折叠区。
+   * 今天刚评过的到期题仍留在主列表，保留 30 秒撤销入口；只有题目原本未到期时才进折叠区。
+   */
+  const reviewPoolPartitions = React.useMemo(() => {
+    const t = toDay(today) ?? 0
+    const split = (qids: readonly string[]) => {
+      const due: string[] = []
+      const future: string[] = []
+      for (const qid of qids) {
+        const rec = sched[qid]
+        if (!rec) continue
+        const prevNext = todayScores[qid]?.prev?.nextReviewAt
+        const baseRec = prevNext !== undefined ? { ...rec, nextReviewAt: prevNext } : rec
+        if (dueDay(baseRec, t) <= t) due.push(qid)
+        else future.push(qid)
+      }
+      return { due, future }
+    }
+    return {
+      book: split(bookReviewPool),
+      year: split(yearReviewPool),
+      code: split(codeReviewPool),
+    }
+  }, [bookReviewPool, yearReviewPool, codeReviewPool, sched, today, todayScores])
+  const activePartition =
+    activeOrder === 'code'
+      ? reviewPoolPartitions.code
+      : activeOrder === 'year'
+        ? reviewPoolPartitions.year
+        : reviewPoolPartitions.book
+  const reviewPool = activePartition.due
+  const futurePool = activePartition.future
+  const bookPageCount = Math.max(1, Math.ceil(reviewPoolPartitions.book.due.length / APP_REVIEW_PAGE_SIZE))
+  const yearPageCount = Math.max(1, Math.ceil(reviewPoolPartitions.year.due.length / APP_REVIEW_PAGE_SIZE))
+  const codePageCount = Math.max(1, Math.ceil(reviewPoolPartitions.code.due.length / APP_REVIEW_PAGE_SIZE))
   const reviewPageCount =
     activeOrder === 'code' ? codePageCount : activeOrder === 'year' ? yearPageCount : bookPageCount
   // 先 clamp 再渲染：三套页码都存在 localStorage，池子缩小后不能停在空白页
@@ -322,7 +354,15 @@ export function DailyView() {
     else if (activeOrder === 'year') setYearPage(updater)
     else setReviewPage(updater)
   }
-  const todayScores = appScores[today] ?? {}
+  /** 未到期折叠区默认收起；展开后独立分页，不并入主列表。 */
+  const [showFuture, setShowFuture] = React.useState(false)
+  const [futurePage, setFuturePage] = React.useState(1)
+  const futurePageCount = Math.max(1, Math.ceil(futurePool.length / APP_REVIEW_PAGE_SIZE))
+  const safeFuturePage = Math.min(Math.max(1, futurePage), futurePageCount)
+  const futurePageQids = futurePool.slice(
+    (safeFuturePage - 1) * APP_REVIEW_PAGE_SIZE,
+    safeFuturePage * APP_REVIEW_PAGE_SIZE,
+  )
   const reviewDoneToday = Object.keys(todayScores).length
   const reviewDoneInPool = reviewPool.filter((qid) => todayScores[qid]).length
   const reviewPageDone = reviewPageQids.filter((qid) => todayScores[qid]).length
@@ -331,10 +371,27 @@ export function DailyView() {
     const bp = Math.min(Math.max(1, reviewPage), bookPageCount)
     const yp = Math.min(Math.max(1, yearPage), yearPageCount)
     const cp = Math.min(Math.max(1, codePage), codePageCount)
+    const fp = Math.min(Math.max(1, futurePage), futurePageCount)
     if (reviewPage !== bp) setReviewPage(bp)
     if (yearPage !== yp) setYearPage(yp)
     if (codePage !== cp) setCodePage(cp)
-  }, [reviewPage, yearPage, codePage, bookPageCount, yearPageCount, codePageCount, reviewPageReady])
+    if (futurePage !== fp) setFuturePage(fp)
+  }, [
+    reviewPage,
+    yearPage,
+    codePage,
+    futurePage,
+    bookPageCount,
+    yearPageCount,
+    codePageCount,
+    futurePageCount,
+    reviewPageReady,
+  ])
+  // 切换顺序时回到默认收起态，避免把上一套顺序的展开状态带过去。
+  React.useEffect(() => {
+    setShowFuture(false)
+    setFuturePage(1)
+  }, [activeOrder])
 
   /** 两个选池互斥：单选池排除所有大题，大题池排除所有单选，杜绝跨题型挤占配额。 */
   const singleExcluded = React.useMemo(() => {
@@ -904,13 +961,13 @@ export function DailyView() {
             )}
             <p className="mt-1 font-mono text-[10px] text-muted-foreground/70">
               {reviewingApps
-                ? `复盘按当前错题池逐题过（${
+                ? `复盘默认只过今天到期/逾期的题（${
                     activeOrder === 'code'
                       ? '代码专项 · 12段清单'
                       : activeOrder === 'year'
                         ? '年份 2026→2009'
                         : '错题本顺序'
-                  }）；评分计入今日大题进度，当天不设上限。`
+                  }）；未到期的折叠在顶部，展开可提前复盘。评分计入今日大题进度，当天不设上限。`
                 : '两个模式独立进度；切模式不会自动加题，缺题时点「再开一组」。'}
             </p>
             {importMsg && <p className="mt-2 font-mono text-xs text-primary">{importMsg}</p>}
@@ -1016,14 +1073,19 @@ export function DailyView() {
         {reviewingApps && (
           <div className="rounded-lg border bg-card/90 p-3">
             <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs">
-              <span className="text-muted-foreground">
-                今日复盘 <b className="tabular-nums text-foreground">{reviewDoneToday}</b> 道
-                <span className="ml-2 opacity-80">
-                  本池已评 {reviewDoneInPool}/{reviewPool.length}
+              <span className="flex flex-wrap items-center gap-x-3 text-muted-foreground">
+                <span>
+                  今日复盘 <b className="tabular-nums text-foreground">{reviewDoneToday}</b> 道
                 </span>
-                <span className="ml-2 opacity-80">
-                  本页 {reviewPageDone}/{reviewPageQids.length}
+                <span className="opacity-80">
+                  到期池已评 {reviewDoneInPool}
+                  {reviewPool.length > 0 ? `/${reviewPool.length}` : ' 道'}
                 </span>
+                <span className="opacity-80">
+                  本页 {reviewPageDone}
+                  {reviewPageQids.length > 0 ? `/${reviewPageQids.length}` : ' 道'}
+                </span>
+                <span className="opacity-80">未到期 {futurePool.length} 道</span>
               </span>
               <span className="text-muted-foreground">
                 第 {safeReviewPage}/{reviewPageCount} 页 · 每页 {APP_REVIEW_PAGE_SIZE} 道
@@ -1150,16 +1212,93 @@ export function DailyView() {
       {/* ------------------------------ 列表 ------------------------------ */}
       {reviewingApps ? (
         <section className="flex flex-col gap-3">
+          {futurePool.length > 0 && (
+            <div className="overflow-hidden rounded-lg border border-dashed bg-background/60">
+              <button
+                type="button"
+                aria-expanded={showFuture}
+                aria-controls="app-review-future"
+                onClick={() => setShowFuture((v) => !v)}
+                className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2.5 text-left font-mono text-xs transition-colors hover:bg-muted/40"
+              >
+                <CalendarClock className="h-4 w-4 text-muted-foreground" />
+                <span className="font-semibold text-foreground">未到期 {futurePool.length} 道</span>
+                <span className="text-muted-foreground/70">
+                  {showFuture ? '已展开；收起回到今日到期' : '默认收起；展开可提前复盘'}
+                </span>
+                <span className="ml-auto inline-flex items-center gap-1 text-muted-foreground">
+                  {showFuture ? '收起' : '展开'}
+                  {showFuture ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                </span>
+              </button>
+              <div id="app-review-future" hidden={!showFuture} className="border-t border-dashed p-3">
+                {showFuture && (
+                  <>
+                    <div className="mb-2 flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                      <span>
+                        未到期第 {safeFuturePage}/{futurePageCount} 页 · 第{' '}
+                        {(safeFuturePage - 1) * APP_REVIEW_PAGE_SIZE + 1}–
+                        {Math.min(safeFuturePage * APP_REVIEW_PAGE_SIZE, futurePool.length)} 道
+                      </span>
+                      <span className="text-muted-foreground/60">顺序与主列表一致，不并入主分页</span>
+                      <div className="ml-auto flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 font-mono text-xs"
+                          disabled={safeFuturePage <= 1}
+                          onClick={() => setFuturePage((p) => Math.max(1, p - 1))}
+                        >
+                          上一页
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 font-mono text-xs"
+                          disabled={safeFuturePage >= futurePageCount}
+                          onClick={() => setFuturePage((p) => Math.min(futurePageCount, p + 1))}
+                        >
+                          下一页
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-3">
+                      {futurePageQids.map((qid, i) => (
+                        <AppReviewCard
+                          key={qid}
+                          qid={qid}
+                          index={(safeFuturePage - 1) * APP_REVIEW_PAGE_SIZE + i + 1}
+                          today={today}
+                          onScore={recordApplicationScore}
+                          onUndo={undoApplicationScore}
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
           {reviewPool.length === 0 ? (
             <Card className="flex flex-col items-center gap-3 py-12 text-center">
               <Check className="h-8 w-8 text-emerald-500" />
               <p className="text-lg font-semibold">
-                {activeOrder === 'code' ? '当前错题池暂无代码题' : '大题错题池已经空了'}
+                {activeOrder === 'code'
+                  ? futurePool.length > 0
+                    ? '代码专项今天没有到期题'
+                    : '当前错题池暂无代码题'
+                  : futurePool.length > 0
+                    ? '今天没有到期的大题'
+                    : '大题错题池已经空了'}
               </p>
               <p className="max-w-md text-sm text-muted-foreground">
                 {activeOrder === 'code'
-                  ? '代码题都来自当前 active、错次大于 0 的大题错题；等新代码错题进池后再来。'
-                  : '没有 active、错次大于 0 的综合应用题可复盘。等到期题或新错题进池后再来。'}
+                  ? futurePool.length > 0
+                    ? `今天没有到期的代码题；未到期 ${futurePool.length} 道已折叠在顶部，展开可提前复盘。`
+                    : '代码题都来自当前 active、错次大于 0 的大题错题；等新代码错题进池后再来。'
+                  : futurePool.length > 0
+                    ? `今天没有到期的综合应用题；未到期 ${futurePool.length} 道已折叠在顶部，展开可提前复盘。`
+                    : '没有 active、错次大于 0 的综合应用题可复盘。等到期题或新错题进池后再来。'}
               </p>
             </Card>
           ) : (
@@ -1792,11 +1931,26 @@ function AppReviewCard({
   const [raw, setRaw] = React.useState('')
   const [msg, setMsg] = React.useState('')
   const [left, setLeft] = React.useState(0)
+  /**
+   * 已评分卡片的折叠态：刷新/重新进入页面时直接收成一行，和「每日错题」的选择题卡同一套逻辑。
+   * 本会话刚提交的那张仍保持展开（方便当场核对解析）；故意不随 entry 变化重跑，否则一提交就收起。
+   */
+  const [collapsed, setCollapsed] = React.useState(entry?.score != null)
 
   React.useEffect(() => {
     setRaw('')
     setMsg('')
-  }, [qid])
+    // 换题时按持久化状态重算折叠：刷新后已评分的题保持一行，未评分的照常展开
+    setCollapsed(useProgress.getState().appScores[today]?.[qid]?.score != null)
+  }, [qid, today])
+
+  /**
+   * 评分条目消失（撤销成功、或跨天回到「未评分」）时立刻回到展开态。
+   * 否则 collapsed 会残留 true，下一次提交评分就立刻折叠，违反「本会话刚提交仍展开」。
+   */
+  React.useEffect(() => {
+    if (entry?.score == null) setCollapsed(false)
+  }, [entry])
 
   // 30 秒撤销倒计时：entry.prev 被 prune 清掉后自然归零
   React.useEffect(() => {
@@ -1880,6 +2034,62 @@ function AppReviewCard({
     </div>
   )
 
+  // 已评分的题：刷新后默认折成一行摘要（和每日错题的选择题卡同款），点「展开解析」回到完整卡
+  if (collapsed && entry && entry.score != null) {
+    return (
+      <Card id={`app-review-${qid}`} className="scroll-mt-24 bg-card/90 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-mono text-[11px] text-muted-foreground/60">
+            {String(index).padStart(2, '0')}
+          </span>
+          <span className="font-mono text-xs text-muted-foreground/70">{q.id}</span>
+          <SubjectBadge subject={q.subject} />
+          <TypeBadge type="application" />
+          <TopicBadge topic={q.topic} />
+          <span className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+            复盘 {entry.score}/{entry.max}
+          </span>
+          <span className="font-mono text-[11px] text-muted-foreground/70">{gradeLabel(entry.grade)}</span>
+          <span className="font-mono text-[11px] text-muted-foreground/70">{stageLabel(rec.stage)}</span>
+          <span className="font-mono text-[11px] text-rose-600 dark:text-rose-400">
+            错 {rec.wrongCount} 次
+          </span>
+          <span className="font-mono text-[11px] text-muted-foreground/60">
+            {due === today ? '今天到期' : `下次 ${due.slice(5)}`}
+          </span>
+          {entry.prev && left > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 gap-1 px-2 font-mono text-[11px]"
+              onClick={() => {
+                const r = onUndo(qid)
+                if (r.ok) {
+                  setCollapsed(false)
+                  setMsg('')
+                } else {
+                  setMsg(appScoreReason(r.reason))
+                }
+              }}
+            >
+              撤销（{left}s）
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto h-6 gap-1 px-2 text-[11px]"
+            onClick={() => setCollapsed(false)}
+          >
+            展开解析
+            <ChevronDown className="h-3 w-3" />
+          </Button>
+        </div>
+        {msg && <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{msg}</p>}
+      </Card>
+    )
+  }
+
   return (
     <Card id={`app-review-${qid}`} className="scroll-mt-24 bg-card/90 px-4 py-3">
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -1937,6 +2147,18 @@ function AppReviewCard({
               {entry.prev ? '撤销窗口已过' : '已锁定'}
             </span>
           )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1 px-2 font-mono text-[11px] text-muted-foreground"
+            onClick={() => {
+              setMsg('')
+              setCollapsed(true)
+            }}
+          >
+            收起
+            <ChevronUp className="h-3 w-3" />
+          </Button>
           {msg && <p className="w-full text-[11px] text-rose-600 dark:text-rose-400">{msg}</p>}
         </div>
       ) : entry ? (
