@@ -106,6 +106,8 @@ export function AppShell() {
   const [reloadKey, setReloadKey] = React.useState(0)
   React.useEffect(() => {
     if (isBankReady()) {
+      // 题库已就绪（例如热更新后模块仍在）：顺手对齐历史评分满分
+      useProgress.getState().reconcileAppScoreMax()
       // 已经在初始化时就绪（例如热更新后模块仍在），无需任何 setState
       if (bankStatus !== 'ready') setBankStatus('ready')
       return
@@ -114,6 +116,9 @@ export function AppShell() {
     const run = () => {
       loadBank()
         .then(() => {
+          // 题库是 lazy 加载的，ALL_MAP 在首屏时为空；
+          // 必须等它灌入后再对齐 history appScores 的 max/score（只改展示口径，不碰 sched）。
+          useProgress.getState().reconcileAppScoreMax()
           if (alive) setBankStatus('ready')
         })
         .catch((err) => {

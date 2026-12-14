@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { Database, Download, Upload, History, Trash2 } from 'lucide-react'
+import { Database, Download, Upload, History, Trash2, Wrench } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { useProgress } from '@/lib/store'
 
@@ -66,6 +66,7 @@ function listBackups(): string[] {
 export function BackupCard() {
   const exportJSON = useProgress((s) => s.exportJSON)
   const importJSON = useProgress((s) => s.importJSON)
+  const repairScores = useProgress((s) => s.repairUnappliedApplicationScores)
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null)
   const [backups, setBackups] = React.useState<string[]>([])
   const fileRef = React.useRef<HTMLInputElement>(null)
@@ -141,6 +142,24 @@ export function BackupCard() {
     }
   }
 
+  const doRepairScores = () => {
+    const preview = repairScores(false)
+    if (!preview.count) {
+      setMsg({ ok: true, text: '没有需要补推的历史评分。' })
+      return
+    }
+    const lines = preview.details
+      .slice(0, 10)
+      .map((d) => `· ${d.qid}（${d.date}，${d.grade}）：${d.before} → ${d.after}`)
+    const more = preview.count > 10 ? `\n… 其余 ${preview.count - 10} 道` : ''
+    const ok = window.confirm(
+      `发现 ${preview.count} 道「已评分但曲线未推进」的记录：\n${lines.join('\n')}${more}\n\n修复会自动备份当前调度，是否继续？`,
+    )
+    if (!ok) return
+    const applied = repairScores(true)
+    setMsg({ ok: true, text: `已补推 ${applied.count} 道评分曲线；刷新页面后到期列表会更新。` })
+  }
+
   return (
     <Card className="bg-card/90 p-5">
       <h2 className="mb-3 flex items-center gap-2 font-semibold">
@@ -163,6 +182,12 @@ export function BackupCard() {
           className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-accent"
         >
           <Upload className="h-3.5 w-3.5" /> 导入备份 JSON
+        </button>
+        <button
+          onClick={doRepairScores}
+          className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+        >
+          <Wrench className="h-3.5 w-3.5" /> 修复未推进的评分
         </button>
         <input
           ref={fileRef}

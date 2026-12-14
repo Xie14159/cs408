@@ -201,6 +201,19 @@ interface ProgressState {
   undoApplicationScore: (qid: string) => { ok: boolean; reason?: string }
   /** 清理超过 60 秒的撤销快照（只留评分供统计），页面挂载时也调用一次 */
   pruneAppScoreSnapshots: () => void
+  /**
+   * 题库分值修正后，把历史评分的 max / score 夹到当前官方满分；
+   * 只改 appScores 的展示口径，不碰 sched，避免打乱到期曲线。
+   */
+  reconcileAppScoreMax: () => void
+  /**
+   * 修复「评分了但曲线没推进」的历史条目（2026-12-13 评分分支 bug 的善后）。
+   * apply=false 只预览，不写任何数据；apply=true 先备份 sched 再写回。
+   */
+  repairUnappliedApplicationScores: (apply: boolean) => {
+    count: number
+    details: Array<{ qid: string; date: string; grade: ReviewGrade; before: string; after: string }>
+  }
   /** 每日错题「没做」：不动阶段，只把到期日拉回今天 */
   skipReview: (qid: string) => void
   /** 把选题结果记入「今日已安排」（再开 10 道=并集追加） */
@@ -307,6 +320,39 @@ function pruneAppScoreSnapshots(
     if (Object.keys(next).length) out[date] = next
   }
   return out
+}
+
+/**
+ * 题库分值修正后的历史评分对齐：只改 appScores 的 max / score / grade，
+ * 不碰 sched。返回原对象表示无变化，便于调用处跳过写盘。
+ */
+function reconcileAppScores(
+  all: Record<string, Record<string, AppScoreEntry>>,
+): Record<string, Record<string, AppScoreEntry>> {
+  if (!all || typeof all !== 'object') return all
+  let changed = false
+  const out: Record<string, Record<string, AppScoreEntry>> = {}
+  for (const [date, entries] of Object.entries(all)) {
+    if (!entries || typeof entries !== 'object') {
+      out[date] = entries
+      continue
+    }
+    const nextEntries = { ...entries }
+    for (const [qid, entry] of Object.entries(entries)) {
+      if (!entry || typeof entry !== 'object' || typeof entry.ts !== 'number') continue
+      const q = ALL_MAP.get(qid)
+      if (!q || q.type !== 'application' || typeof q.score !== 'number' || q.score <= 0) continue
+      if (entry.max === q.score) continue
+      // 旧满分可能比官方分值大（如 2025-46 按 9 分录入，官方为 8 分）：
+      // 得分向下夹到满分；null（直接看答案）只更新满分，不改档位。
+      const score = entry.score == null ? null : Math.min(q.score, Math.max(0, entry.score))
+      const grade = score == null ? entry.grade : gradeForScore(score, q.score)
+      nextEntries[qid] = { ...entry, max: q.score, score, grade }
+      changed = true
+    }
+    out[date] = nextEntries
+  }
+  return changed ? out : all
 }
 
 export const useProgress = create<ProgressState>()(
@@ -673,11 +719,13 @@ export const useProgress = create<ProgressState>()(
           return { ok: false, reason: 'changed-record' }
         const clamped = Math.min(max, Math.max(0, Math.round(score * 2) / 2))
         const grade = gradeForScore(clamped, max)
-        // 60 秒内快照还在 → 退回看解析之前，按真实分数重算曲线；
-        // 快照已被 prune 或曲线已被改过 → 只补分数与做题记录，曲线保持「看解析」那一档，不重复推进
+        // 直接填分（没有 existing 快照）也必须按分数推一次曲线——这是复盘评分的主路径；
+        // 60 秒内补分则退回看解析之前重算；
+        // 只有「已看解析、但快照已被 prune 或曲线已被别的入口改过」才保持原调度，只补分数，不重复推进
         const canRollback = !!existing?.prev && !!existing.token && schedToken(rec) === existing.token
+        const canApply = !existing || canRollback
         const base: WrongSched = canRollback ? { ...rec, ...existing?.prev } : rec
-        const prev = canRollback
+        const prev = canApply
           ? {
               stage: base.stage,
               nextReviewAt: base.nextReviewAt,
@@ -687,7 +735,7 @@ export const useProgress = create<ProgressState>()(
               active: base.active,
             }
           : undefined
-        const next = canRollback ? applyReview(base, grade, today, max > 0 ? clamped / max : undefined) : rec
+        const next = canApply ? applyReview(base, grade, today, max > 0 ? clamped / max : undefined) : rec
         const token = schedToken(next)
         // 先算写入后的 records / daily，entry 里存的都是「写入前快照 + 写入后指纹」
         const beforeRecord = existing ? existing.prevRecord ?? s0.records[qid] : s0.records[qid]
@@ -821,9 +869,60 @@ export const useProgress = create<ProgressState>()(
         return { ok: true }
       },
 
+      reconcileAppScoreMax: () => {
+        const s0 = get()
+        const appScores = reconcileAppScores(s0.appScores)
+        if (appScores !== s0.appScores) set({ appScores })
+      },
+
       pruneAppScoreSnapshots: () => {
         const s0 = get()
         set({ appScores: pruneAppScoreSnapshots(s0.appScores, todayKey()) })
+      },
+
+      repairUnappliedApplicationScores: (apply) => {
+        const s0 = get()
+        const details: Array<{ qid: string; date: string; grade: ReviewGrade; before: string; after: string }> = []
+        const changes: Record<string, WrongSched> = {}
+        for (const date of Object.keys(s0.appScores).sort()) {
+          for (const [qid, entry] of Object.entries(s0.appScores[date] ?? {})) {
+            if (entry.score == null) continue
+            const q = ALL_MAP.get(qid)
+            if (!q || q.type !== 'application') continue
+            // 同一题跨天有多条未推进评分时，按日期升序依次补推
+            const rec = changes[qid] ?? s0.sched[qid]
+            if (!rec || !rec.active) continue
+            // 评分当天已经推进过（lastReviewedAt=评分日）或之后又复习过 → 不碰
+            const reviewed = rec.lastReviewedAt ? rec.lastReviewedAt.slice(0, 10) : ''
+            if (reviewed && reviewed >= date) continue
+            const next = applyReview(
+              { ...rec },
+              entry.grade,
+              date,
+              entry.max > 0 ? entry.score / entry.max : undefined,
+            )
+            changes[qid] = next
+            details.push({
+              qid,
+              date,
+              grade: entry.grade,
+              before: rec.nextReviewAt || '空',
+              after: next.nextReviewAt || '空',
+            })
+          }
+        }
+        if (apply && details.length) {
+          try {
+            localStorage.setItem(
+              `408lab-progress-v1.sched-bak-${Date.now()}`,
+              JSON.stringify(s0.sched),
+            )
+          } catch {
+            /* 备份失败也继续，但至少要保住原状态可导出 */
+          }
+          set({ sched: { ...s0.sched, ...changes } })
+        }
+        return { count: details.length, details }
       },
 
       skipReview: (qid) =>
@@ -1085,7 +1184,10 @@ export const useProgress = create<ProgressState>()(
       name: '408lab-progress-v1',
       // 进度是本地唯一副本，加版本号 + 兜底迁移，避免将来字段改名时静默丢数据。
       // 升级规则：结构不兼容时才 bump version，并在 migrate 里显式转换。
-      version: 1,
+      version: 2,
+      // v1 -> v2：标记 appScores 满分口径已变更（题库 7 道综合题分值修正）。
+      // 注意：题库是 lazy 加载的，hydration 时 ALL_MAP 还是空 Map，不能在这里做对齐；
+      // 实际夹值在 AppShell 的 loadBank() 完成后调用 reconcileAppScoreMax()。
       migrate: (persisted) => persisted as ProgressState,
       // 只持久化用户数据，不存 action 与临时态（否则每次改函数签名都会污染旧存档）
       partialize: (s) => ({

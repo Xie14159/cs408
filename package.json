@@ -9,6 +9,7 @@
     "restart": "node scripts/serve.mjs --restart",
     "digest": "python scripts/make_digest.py",
     "check:questions": "node scripts/check-question-text.mjs",
+    "check:scores": "node scripts/check-app-scores.mjs",
     "lint": "eslint .",
     "db:push": "prisma db push --accept-data-loss",
     "db:generate": "prisma generate",

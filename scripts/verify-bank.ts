@@ -52,11 +52,10 @@ const SUBJECT_TOTAL_SCORES: Record<string, number> = { ds: 45, co: 45, os: 35, c
 
 /**
  * 个别年份官方卷面的分科总分与通用蓝图有 2 分偏差，按官方试卷登记；
- * 未登记的年份仍走默认蓝图。2018、2025 均已逐题核对官方分值。
+ * 未登记的年份仍走默认蓝图。2018 按官方分科登记；2025 修正 44–46 分值后已回归默认 45/45/35/25。
  */
 const SUBJECT_TOTAL_OVERRIDES: Record<number, Record<string, number>> = {
   2018: { ds: 47, co: 45, os: 35, cn: 23 },
-  2025: { ds: 45, co: 43, os: 37, cn: 25 },
 }
 
 const PLACEHOLDER_RE = /TODO|FIXME|待补充|此处省略|（略）|\(略\)|占位符|XXXX+|\?\?\?+/
